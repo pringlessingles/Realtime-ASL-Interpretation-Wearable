@@ -49,6 +49,11 @@ def env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "t", "yes", "y", "on"}
 
 
+DEFAULT_MODEL_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "models", "asl_32word_test1", "asl_32word_test1.h5"
+)
+
+
 def env_str(name: str, default: str) -> str:
     value = os.environ.get(name)
     return value if value else default
@@ -272,9 +277,10 @@ def main() -> None:
     payload_format = env_str("PAYLOAD_FORMAT", "h264").strip().lower()
     stats_interval = env_int("STATS_INTERVAL_SEC", 5)
 
-    model_path = env_str("MODEL_PATH", "")
-    if not model_path:
-        raise RuntimeError("Set MODEL_PATH to a trained LSTM model file.")
+    # Default: the 32-word model shipped next to this file; MODEL_PATH overrides it.
+    model_path = env_str("MODEL_PATH", DEFAULT_MODEL_PATH)
+    if not os.path.isfile(model_path):
+        raise RuntimeError(f"Model file not found: {model_path}. Set MODEL_PATH to a trained LSTM .h5 file.")
 
     # Defaults come from the model_meta.json exported next to the model (the exact settings it was
     # trained and tested with); an environment variable overrides any single value.

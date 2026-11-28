@@ -220,7 +220,7 @@ python3 -c "import av; print('av', av.__version__)"
 
 ## Model file and `MODEL_PATH`
 
-**Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/action_3word_noface.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
+**Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/asl_32word_test1/asl_32word_test1.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
 
 **No-face models (current code).** `main.py` now extracts **258 features per frame** (MediaPipe Pose + Hands, no face) with `asl_features.py`. This file must be the same one the model was trained with: the 3-word Colab notebook writes it next to the model (`asl_features.py` and `model_meta.json` are downloaded together with `action_3word_noface.h5`). A model trained on the old 1662-feature Holistic layout (such as the original `models/action.h5`) is rejected at startup with an explanatory error; it needs the previous version of this code or retraining. `main.py` also checks that the model's window length (`SEQUENCE_LENGTH`) and number of outputs (`ACTIONS`) fit.
 
@@ -229,7 +229,7 @@ python3 -c "import av; print('av', av.__version__)"
 Typical run for the 3-word model (everything else comes from `models/model_meta.json`):
 
 ```bash
-MODEL_PATH=.../jetson-code/models/action_3word_noface.h5 python3 main.py
+MODEL_PATH=.../jetson-code/models/asl_32word_test1/asl_32word_test1.h5 python3 main.py
 ```
 
 The first run may download MediaPipe's pose landmark model (`pose_landmark_lite.tflite`), so the Nano needs internet once (or the file already in the MediaPipe package folder).
@@ -239,7 +239,7 @@ Other `.h5` files under `models/` are not validated for this README’s pinned e
 Set the absolute path inside the container, e.g.:
 
 ```bash
-export MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5
+export MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5
 ```
 
 ## Wi-Fi / networking (ESP32)
@@ -350,7 +350,7 @@ Runtime inference does not require WAN. **Provisioning** the Jetson/container (D
 
 **Required:**
 
-- **`MODEL_PATH`** — path to the trained LSTM model (a no-face `.h5` such as `models/action_3word_noface.h5`; 258 features per frame)
+- **`MODEL_PATH`** — path to the trained LSTM model (a no-face `.h5` such as `models/asl_32word_test1/asl_32word_test1.h5`; 258 features per frame)
 
 **Optional:**
 
@@ -395,7 +395,7 @@ From `jetson-code/`:
 cd /workspace/group-project-team-narm/jetson-code
 PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
 PAYLOAD_FORMAT=h264 \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5 \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5 \
 python3 main.py
 ```
 
@@ -410,7 +410,7 @@ Run with preview enabled:
 ```bash
 cd /workspace/group-project-team-narm/jetson-code
 PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5 \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5 \
 PREVIEW_HTTP=1 PREVIEW_PORT=8000 \
 python3 main.py
 ```
@@ -458,7 +458,7 @@ echo 'export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python' >> ~/.bashrc
 source ~/.bashrc
 
 python3 -c "import tensorflow, mediapipe, cv2, av; print('deps ok')"
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5 python3 main.py
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5 python3 main.py
 ```
 
 ## Expected output
