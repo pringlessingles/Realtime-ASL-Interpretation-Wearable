@@ -31,10 +31,10 @@ DEFAULT_OUT = os.path.join(HERE, "notebooks")
 # The label folders under training/raw_videos/. "upper" and "lower" were in the
 # original 34-word list but have no folders yet; add them here if they are kept.
 WORDS = [
-    "again", "allergy", "arm", "back", "better", "breathe", "chest", "cough",
-    "dizzy", "dont_understand", "fever", "head", "help", "here", "i_me", "leg",
-    "left", "medicine", "nausea", "need", "no", "pain", "right", "sick",
-    "slow", "stomach", "strong", "throat", "vomit", "weak", "worse", "yes",
+    "allergy", "arm", "back", "bathroom", "breathe", "chest", "cold", "cough",
+    "dizzy", "doctor", "dont_understand", "family", "fever", "head", "help", "hot",
+    "leg", "left", "medicine", "no", "right", "sick", "stomach", "strong",
+    "thank_you", "throat", "vomit", "wait", "want", "water", "worse", "yes",
 ]
 
 # On-screen text when it should differ from the folder name.
