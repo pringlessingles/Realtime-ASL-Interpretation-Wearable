@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional, Sequence, Tuple
 
@@ -11,71 +13,13 @@ from jpeg_broadcast import JpegBroadcaster
 
 _PLACEHOLDER_VERSION = -1
 
-
-def _draw_overlay(
-    frame_bgr: np.ndarray,
-    *,
-    sentence: Sequence[str],
-    actions: Sequence[str],
-    probs: Optional[np.ndarray],
-) -> np.ndarray:
-    out = frame_bgr
-    h, w = out.shape[:2]
-    # Text was laid out for ~960 px wide frames; shrink it for smaller previews.
-    scale = max(0.5, min(1.0, w / 960.0))
-    bar_h = int(40 * scale)
-    font_main = 1.0 * scale
-    font_prob = 0.9 * scale
-    thick = 2 if scale >= 0.75 else 1
-
-    # Top sentence bar (notebook-style).
-    cv2.rectangle(out, (0, 0), (w, bar_h), (245, 117, 16), -1)
-    cv2.putText(
-        out,
-        " ".join(sentence),
-        (3, int(30 * scale)),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        font_main,
-        (255, 255, 255),
-        thick,
-        cv2.LINE_AA,
-    )
-
-    # Optional probability bars (notebook-style).
-    if probs is not None and len(actions) > 0:
-        colors = [
-            (245, 117, 16),
-            (117, 245, 16),
-            (16, 117, 245),
-            (245, 16, 117),
-            (16, 245, 117),
-            (117, 16, 245),
-        ]
-        max_w = min(int(300 * scale), w // 2)
-        row = int(40 * scale)
-        top = bar_h + int(20 * scale)
-        for i, action in enumerate(actions):
-            if i >= len(probs):
-                break
-            p = float(probs[i])
-            p = 0.0 if p < 0.0 else 1.0 if p > 1.0 else p
-            y0 = top + i * row
-            y1 = y0 + int(30 * scale)
-            if y1 > h:
-                break
-            cv2.rectangle(out, (0, y0), (int(p * max_w), y1), colors[i % len(colors)], -1)
-            cv2.putText(
-                out,
-                action,
-                (3, y1 - 5),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                font_prob,
-                (255, 255, 255),
-                thick,
-                cv2.LINE_AA,
-            )
-
-    return out
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+_STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+}
 
 
 def _connections():
@@ -125,7 +69,7 @@ def _placeholder_frame(width: int = 640, height: int = 360) -> np.ndarray:
     img = np.zeros((height, width, 3), dtype=np.uint8)
     cv2.putText(
         img,
-        "Preview running - waiting for frames...",
+        "Waiting for the glasses...",
         (20, height // 2),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.8,
@@ -160,7 +104,7 @@ class PreviewHTTPServer:
         pose_conn, hand_conn = _connections()
 
         def render(last_version):
-            version, frame_rgb, sentence, probs, actions, landmarks = latest_state.preview_snapshot()
+            version, frame_rgb, _sentence, _probs, _actions, landmarks = latest_state.preview_snapshot()
             if frame_rgb is None:
                 if last_version == _PLACEHOLDER_VERSION:
                     return None
@@ -168,8 +112,8 @@ class PreviewHTTPServer:
             if version == last_version:
                 return None
             frame_bgr = _downscale_to_bgr(frame_rgb, width)
+            # Only the skeleton is drawn on the video; words and sentence are shown by the web page.
             _draw_landmarks(frame_bgr, landmarks, pose_conn, hand_conn)
-            frame_bgr = _draw_overlay(frame_bgr, sentence=sentence, actions=actions, probs=probs)
             return version, frame_bgr
 
         return render
@@ -177,33 +121,47 @@ class PreviewHTTPServer:
     def serve_forever(self) -> None:
         broadcaster = JpegBroadcaster(self._make_render(), max_fps=self.max_fps, quality=self.quality)
         broadcaster.start()
+        latest_state = self.latest_state
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, fmt: str, *args) -> None:
                 # Keep stdout clean; main.py already prints status.
                 return
 
+            def _send(self, code: int, content_type: str, body: bytes) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_static(self, name: str) -> None:
+                # Only plain file names inside web/: no directories, no "..".
+                path = os.path.join(WEB_DIR, os.path.basename(name))
+                ext = os.path.splitext(path)[1].lower()
+                if ext not in _STATIC_TYPES or not os.path.isfile(path):
+                    self._send(404, "text/plain; charset=utf-8", b"not found")
+                    return
+                with open(path, "rb") as f:
+                    self._send(200, _STATIC_TYPES[ext], f.read())
+
             def do_GET(self) -> None:
-                if self.path in {"/", "/index.html"}:
-                    body = (
-                        "<!doctype html>"
-                        "<html><head><meta charset='utf-8'>"
-                        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-                        "<title>ASL Preview</title>"
-                        "<style>body{font-family:system-ui;margin:12px}img{max-width:100%;height:auto}</style>"
-                        "</head><body>"
-                        "<h3>ASL Preview</h3>"
-                        "<p><img src='/stream.mjpg' alt='stream'></p>"
-                        "</body></html>"
-                    ).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                route = self.path.split("?", 1)[0]
+                if route in {"/", "/index.html"}:
+                    self._send_static("index.html")
                     return
 
-                if self.path.startswith("/stream.mjpg"):
+                if route.startswith("/static/"):
+                    self._send_static(route[len("/static/"):])
+                    return
+
+                if route == "/api/state":
+                    state = latest_state.api_state()
+                    self._send(200, "application/json", json.dumps(state).encode("utf-8"))
+                    return
+
+                if route == "/stream.mjpg":
                     self.send_response(200)
                     self.send_header("Age", "0")
                     self.send_header("Cache-Control", "no-cache, private")
@@ -226,10 +184,14 @@ class PreviewHTTPServer:
                         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                             return
 
-                self.send_response(404)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.end_headers()
-                self.wfile.write(b"not found")
+                self._send(404, "text/plain; charset=utf-8", b"not found")
+
+            def do_POST(self) -> None:
+                if self.path.split("?", 1)[0] == "/api/clear":
+                    latest_state.clear_sentence()
+                    self._send(200, "application/json", b"{}")
+                    return
+                self._send(404, "text/plain; charset=utf-8", b"not found")
 
         httpd = ThreadingHTTPServer((self.host, int(self.port)), Handler)
         httpd.daemon_threads = True

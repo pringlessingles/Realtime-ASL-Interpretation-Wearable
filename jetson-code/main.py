@@ -49,6 +49,11 @@ def env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "t", "yes", "y", "on"}
 
 
+DEFAULT_MODEL_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "models", "asl_32word_v3", "asl_32word_v3.h5"
+)
+
+
 def env_str(name: str, default: str) -> str:
     value = os.environ.get(name)
     return value if value else default
@@ -101,6 +106,11 @@ class LatestState:
     latest_landmarks: Optional[dict] = None
     # Bumped on every change so the preview can skip re-encoding unchanged data.
     version: int = 0
+    # Web viewer: the English sentence for the current gloss list, infer fps, and when the last gloss came in.
+    english: str = ""
+    infer_fps: float = 0.0
+    last_gloss_ts: float = 0.0
+    gloss_seq: int = 0  # bumped on every new gloss or clear, so a worker can tell the list changed
 
     def update_frame(self, frame_bgr: np.ndarray) -> None:
         with self._lock:
@@ -130,7 +140,53 @@ class LatestState:
             self.latest_sentence.append(gloss)
             if len(self.latest_sentence) > self.max_sentence:
                 self.latest_sentence = self.latest_sentence[-self.max_sentence :]
+            self.english = ""  # stale until the sentence worker answers for the new list
+            self.last_gloss_ts = time.monotonic()
+            self.gloss_seq += 1
             self.version += 1
+
+    def clear_sentence(self) -> None:
+        with self._lock:
+            self.latest_sentence = []
+            self.english = ""
+            self.gloss_seq += 1
+            self.version += 1
+
+    def set_english(self, text: str, for_seq: int) -> None:
+        """Store the sentence only if the gloss list has not changed since it was requested."""
+        with self._lock:
+            if for_seq == self.gloss_seq:
+                self.english = text
+
+    def set_infer_fps(self, fps: float) -> None:
+        with self._lock:
+            self.infer_fps = fps
+
+    def pending_sentence(self, quiet_sec: float) -> Optional[Tuple[int, List[str]]]:
+        """(seq, glosses) once signing has paused for quiet_sec and no sentence exists yet, else None."""
+        with self._lock:
+            if not self.latest_sentence or self.english:
+                return None
+            if time.monotonic() - self.last_gloss_ts < quiet_sec:
+                return None
+            return self.gloss_seq, list(self.latest_sentence)
+
+    def api_state(self) -> dict:
+        """JSON for the web viewer. Does not touch the frame, so polling is cheap."""
+        with self._lock:
+            top, conf = "", 0.0
+            if self.latest_probs is not None:
+                for name, p in zip(self.actions, self.latest_probs):
+                    if name != "_idle" and float(p) > conf:
+                        top, conf = name, float(p)
+            return {
+                "glosses": list(self.latest_sentence),
+                "english": self.english,
+                "top": top,
+                "confidence": round(conf, 3),
+                "has_frame": self.latest_frame_rgb is not None,
+                "fps": round(self.infer_fps, 1),
+            }
 
     def preview_snapshot(self) -> tuple:
         """(version, frame_rgb, sentence, probs, actions, landmarks) for the preview.
@@ -221,6 +277,7 @@ def start_stats_reporter(
     decoded_q: queue.Queue,
     interval: int,
     extra: Optional[Callable[[], str]] = None,
+    on_infer_fps: Optional[Callable[[float], None]] = None,
 ) -> None:
     def report() -> None:
         previous = stats.snapshot()
@@ -233,6 +290,8 @@ def start_stats_reporter(
             rx_fps = (current["payloads"] - previous["payloads"]) / elapsed
             decode_fps = (current["decoded"] - previous["decoded"]) / elapsed
             infer_fps = (current["inferred"] - previous["inferred"]) / elapsed
+            if on_infer_fps is not None:
+                on_infer_fps(infer_fps)
             mbps = (
                 (current["payload_bytes"] - previous["payload_bytes"])
                 * 8.0
@@ -259,6 +318,37 @@ def start_stats_reporter(
     threading.Thread(target=report, name="pipeline-stats", daemon=True).start()
 
 
+def start_sentence_worker(latest: LatestState, quiet_sec: float) -> None:
+    """Turn the signed words into one English sentence after signing pauses, off the inference thread.
+
+    Uses a local Ollama model (gloss_to_sentence.py). If Ollama is missing or slow the plain words come
+    back, and decode and inference are never blocked either way.
+    """
+    try:
+        from gloss_to_sentence import gloss_to_sentence
+    except Exception as exc:
+        print(f"[sentence] disabled (gloss_to_sentence not importable): {exc!r}")
+        return
+
+    def work() -> None:
+        while True:
+            time.sleep(0.3)
+            pending = latest.pending_sentence(quiet_sec)
+            if pending is None:
+                continue
+            seq, glosses = pending
+            try:
+                text = gloss_to_sentence(glosses)
+            except Exception as exc:
+                text = " ".join(glosses)
+                print(f"[sentence] failed: {exc!r}")
+            print(f"[sentence] {' '.join(glosses)} -> {text}")
+            latest.set_english(text, seq)
+
+    threading.Thread(target=work, name="sentence-llm", daemon=True).start()
+    print("[sentence] worker on (SENTENCE_LLM=0 turns it off)")
+
+
 def main() -> None:
     host = env_str("HOST", "0.0.0.0")
     port = env_int("PORT", 5000)
@@ -272,9 +362,10 @@ def main() -> None:
     payload_format = env_str("PAYLOAD_FORMAT", "h264").strip().lower()
     stats_interval = env_int("STATS_INTERVAL_SEC", 5)
 
-    model_path = env_str("MODEL_PATH", "")
-    if not model_path:
-        raise RuntimeError("Set MODEL_PATH to a trained LSTM model file.")
+    # Default: the 32-word model shipped next to this file; MODEL_PATH overrides it.
+    model_path = env_str("MODEL_PATH", DEFAULT_MODEL_PATH)
+    if not os.path.isfile(model_path):
+        raise RuntimeError(f"Model file not found: {model_path}. Set MODEL_PATH to a trained LSTM .h5 file.")
 
     # Defaults come from the model_meta.json exported next to the model (the exact settings it was
     # trained and tested with); an environment variable overrides any single value.
@@ -423,7 +514,11 @@ def main() -> None:
         decoded_q,
         max(stats_interval, 1),
         extra=infer.timer.summary_and_reset,
+        on_infer_fps=latest.set_infer_fps,
     )
+
+    if env_bool("SENTENCE_LLM", True):
+        start_sentence_worker(latest, quiet_sec=env_float("SENTENCE_QUIET_SEC", 1.5))
 
     print(
         f"[main] listening {host}:{port}, payload={payload_format}, "
