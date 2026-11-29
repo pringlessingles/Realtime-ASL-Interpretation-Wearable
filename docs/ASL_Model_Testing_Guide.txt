@@ -1,0 +1,255 @@
+ASL MODEL TESTING GUIDE FOR TEAM MEMBERS
+Windows laptops and PowerShell
+
+Both models recognize 32 signs plus an idle class.
+The idle class represents resting or being between signs.
+
+You need a Windows laptop, a webcam, Git, internet for initial setup, and
+64-bit Python 3.11. The models can run on the laptop CPU. A Jetson and the
+ESP32 glasses are not required for this webcam test.
+
+Run the commands below in PowerShell. Enter each command on its own line,
+and wait for it to finish before running the next. If a command reports an
+error, save the full message before continuing.
+
+
+1. INSTALL PYTHON 3.11
+
+If Python Install Manager is not installed, get it from:
+https://www.python.org/downloads/windows/
+
+If its configuration helper asks these questions:
+
+- Enable Windows long paths: enter y. Restart Windows after configuration
+  finishes so the change takes effect.
+- Open Installed apps to remove the legacy Python launcher: enter n.
+- Add the optional global commands directory to PATH: enter n.
+- Install the current latest CPython runtime: enter n. We will explicitly
+  install Python 3.11 below.
+- View online help: enter n.
+
+Open a new PowerShell window after installation or restarting. Run:
+
+    pymanager install 3.11
+    pymanager exec -V:3.11 --version
+
+The second command should print Python 3.11.x. We use pymanager to avoid
+conflicts with an older py launcher that may already be installed.
+
+If you already have a working 64-bit Python 3.11 and the legacy launcher,
+you can verify it with:
+
+    py -3.11 --version
+
+In that case, you may use py -3.11 in place of pymanager exec -V:3.11 when
+creating the virtual environment in step 3.
+
+
+2. GET THE TESTING BRANCH
+
+Install Git for Windows if the git command is not available. Then open
+PowerShell in the parent folder where you want a new copy of the project.
+Use the repository URL below so you receive the laptop testing files.
+
+    git clone --branch new-model-training https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable.git asl-model-test
+    Set-Location .\asl-model-test
+
+The clone command creates a folder named asl-model-test. Keep using this
+PowerShell window and project folder for the remaining commands. If that
+folder already exists, use a different destination folder or open the
+existing checkout of this repository.
+
+If you already have this repository cloned, open PowerShell in its root
+folder and update the testing branch instead:
+
+    git switch new-model-training
+    git pull --ff-only origin new-model-training
+
+If Git reports local changes or a branch conflict, keep those changes and
+ask for help rather than discarding them.
+
+
+3. CREATE THE ENVIRONMENT AND INSTALL DEPENDENCIES
+
+From the project root, run:
+
+    pymanager exec -V:3.11 -m venv .venv
+    .\.venv\Scripts\python.exe --version
+    .\.venv\Scripts\python.exe -m pip install -r .\jetson-code\requirements-local.txt
+
+Confirm the environment reports Python 3.11.x. Package installation can
+take several minutes, especially TensorFlow. Wait until the PowerShell
+prompt returns. You do not need to activate the environment because each
+command directly selects its Python executable.
+
+Everyone creates their own .venv locally. Do not copy another person's
+environment or commit .venv to Git.
+
+
+4. CHECK THAT MODEL 1 LOADS
+
+Run:
+
+    .\.venv\Scripts\python.exe .\jetson-code\live_local.py --check
+
+Expected output includes:
+
+    Input: 30 x 258; outputs: 33; sampling: 15 fps
+    Model load and inference check passed. Camera was not opened.
+
+The 33 outputs are the 32 signs plus idle. This check loads the model and
+runs a synthetic inference. Webcam recognition is tested in the next step.
+
+TensorFlow may print oneDNN, CPU optimization, and deprecation messages.
+These appeared during the successful setup check. If you see a traceback,
+an Error message, or the final success line is missing, send the full output.
+
+
+5. START MODEL 1 WITH THE WEBCAM
+
+Run:
+
+    .\.venv\Scripts\python.exe .\jetson-code\live_local.py
+
+The default model is asl_32word_test1. A webcam preview should open. Initial
+startup can take a little time, and MediaPipe may download a landmark model
+on the first run.
+
+- Use good lighting and keep your upper body and both hands visible.
+- Allow about three seconds for the initial window to fill at the target
+  sampling rate. A slower laptop may take longer.
+- Candidate is the current model guess. It is not yet an accepted sign.
+- Last accepted shows a recently accepted sign. It remains visible briefly,
+  so do not count the same displayed label repeatedly.
+- Each new [gloss] line in PowerShell is a new accepted prediction.
+- Sampling shows the measured rate against the 15 fps target. Record it.
+
+To exit, click the WEBCAM PREVIEW WINDOW and press Q or Esc. Those keys
+work when the preview window has focus. To stop it from PowerShell, use
+Ctrl+C.
+
+
+6. FOLLOW THE SAME TEST PROCEDURE FOR BOTH MODELS
+
+Perform each sign five times. Use the same order for both models. Sign
+naturally, then return to a neutral pose for 2 to 3 seconds between attempts.
+Keep the lighting, camera position, and distance consistent for both runs.
+
+For each attempt, use NEW [gloss] messages to record one outcome:
+
+- Correct: the intended sign was accepted, with no wrong sign accepted.
+- Wrong: a different sign was accepted, even if the intended sign was also
+  accepted during that attempt.
+- No output: no sign was accepted for the attempt.
+
+For each word, Correct + Wrong + No output should total five attempts.
+Also note extra accepted predictions, including unwanted duplicates.
+
+After the sign trials, remain neutral for 15 seconds with your hands at
+rest. Record any NEW accepted predictions during this interval. The idle
+class is suppressed and should not produce a spoken-word gloss.
+
+If you test more signs, use words from the supported list below. Keep the
+same words and number of attempts for both models. Do not change confidence
+or stability settings between runs.
+
+
+7. TEST MODEL 2
+
+Close model 1 first. Then run:
+
+    .\.venv\Scripts\python.exe .\jetson-code\live_local.py --model .\jetson-code\models\asl_32word_test2\asl_32word_test2.h5
+
+Repeat the procedure in step 6 and complete a separate results form for
+asl_32word_test2. The model name is also displayed in the preview window.
+
+Optional load check for model 2 without opening the camera:
+
+    .\.venv\Scripts\python.exe .\jetson-code\live_local.py --model .\jetson-code\models\asl_32word_test2\asl_32word_test2.h5 --check
+
+
+8. TROUBLESHOOTING
+
+Camera does not open
+Close Zoom, Teams, the Windows Camera app, or other programs using the
+webcam. Check that Windows allows desktop apps to access the camera.
+For another camera, try:
+
+    .\.venv\Scripts\python.exe .\jetson-code\live_local.py --camera 1
+
+You can also append --camera 1 to the model 2 command.
+
+Pressing Q in PowerShell does nothing
+Click the webcam preview first, then press Q or Esc. Use Ctrl+C when the
+PowerShell window has focus.
+
+Installation appears slow
+TensorFlow and other packages are large. Wait while download progress or
+installation activity continues. If an error appears, send the full output.
+
+pymanager is not recognized
+Confirm Python Install Manager is installed and open a new PowerShell
+window. If it is still unavailable, send the error. If the legacy launcher
+already recognizes Python 3.11, use the alternate command in step 1.
+
+File or requirements file cannot be found
+Confirm PowerShell is in the repository root, which contains jetson-code.
+If you reopened PowerShell, use Set-Location to enter your asl-model-test
+folder before running the commands again.
+
+No accepted signs or a low sampling rate
+Check framing and lighting, keep hands visible, and pause between signs.
+Record the displayed sampling rate and any below-target warning. Laptop
+timing does not measure Jetson performance.
+
+
+9. RESULTS FORM
+
+Copy and complete this form once for each model, then send both forms
+back to the team. Include the full error text if any command failed.
+
+Tester:
+Date:
+Laptop model and operating system:
+Camera used:
+Model tested: asl_32word_test1 / asl_32word_test2
+Displayed sampling FPS:
+Lighting and approximate distance from camera:
+
+Sign    Correct / 5    Wrong / 5    No output / 5    Extra predictions
+yes     __________    _________    _____________    _________________
+no      __________    _________    _____________    _________________
+help    __________    _________    _____________    _________________
+pain    __________    _________    _____________    _________________
+need    __________    _________    _____________    _________________
+
+Wrong labels observed for each sign:
+
+Unwanted predictions during 15 seconds of rest:
+
+Other signs tested and results:
+
+Other observations, warnings, or errors:
+
+
+SUPPORTED SIGNS
+
+again, allergy, arm, back, better, breathe, chest, cough, dizzy,
+dont_understand, fever, head, help, here, i_me, left, leg, medicine,
+nausea, need, no, pain, right, sick, slow, stomach, strong, throat,
+vomit, weak, worse, yes
+
+The labels dont_understand and i_me mean "don't understand" and "I/me".
+The additional _idle class represents no sign and is not a test word.
+
+
+REFERENCE LINKS
+
+Testing repository:
+https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable
+
+Python Install Manager and Windows setup:
+https://docs.python.org/3/using/windows.html
+
+Python downloads:
+https://www.python.org/downloads/windows/
