@@ -1,0 +1,144 @@
+:root {
+  --bg: #0b1114;
+  --panel: #131b20;
+  --line: #1f2b32;
+  --text: #e8f1f4;
+  --muted: #8a9ba3;
+  --accent: #2dd4bf;
+  --accent-soft: rgba(45, 212, 191, 0.14);
+  --warn: #f5b942;
+  --radius: 18px;
+}
+
+* { box-sizing: border-box; margin: 0; }
+
+html, body { background: var(--bg); color: var(--text); }
+
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+
+.app {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo { width: 30px; height: 30px; color: var(--accent); }
+.name { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+
+.meta { display: flex; align-items: center; gap: 12px; }
+.fps { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill.live { color: var(--accent); border-color: rgba(45, 212, 191, 0.35); }
+.pill.live i { background: var(--accent); box-shadow: 0 0 0 0 rgba(45, 212, 191, 0.6); animation: pulse 1.8s infinite; }
+.pill.wait { color: var(--warn); }
+.pill.wait i { background: var(--warn); }
+
+@keyframes pulse {
+  70% { box-shadow: 0 0 0 8px rgba(45, 212, 191, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(45, 212, 191, 0); }
+}
+
+.video {
+  background: #000;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+}
+.video img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+.sign, .said {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+}
+
+.label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sign-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 6px; }
+.top-word { font-size: clamp(30px, 8vw, 44px); font-weight: 700; letter-spacing: -0.02em; text-transform: capitalize; }
+.top-word.idle { color: var(--muted); font-weight: 600; }
+.pct { font-size: 20px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+.bar { height: 6px; background: var(--line); border-radius: 999px; margin-top: 12px; overflow: hidden; }
+.fill { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width 0.25s ease; }
+
+.said-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+
+.clear {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.clear:hover { border-color: var(--accent); color: var(--accent); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  font-size: 18px;
+  font-weight: 600;
+  text-transform: capitalize;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid rgba(45, 212, 191, 0.25);
+}
+
+.english {
+  margin-top: 14px;
+  font-size: clamp(24px, 6vw, 34px);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+.english:empty { display: none; }
+
+.empty { color: var(--muted); font-size: 15px; }
+.empty[hidden] { display: none; }
+
+@media (min-width: 820px) {
+  .app { grid-template-columns: 1.7fr 1fr; align-items: start; }
+  .top, .said { grid-column: 1 / -1; }
+  .video { grid-column: 1; grid-row: 2 / span 1; }
+  .sign { grid-column: 2; grid-row: 2; align-self: stretch; }
+}
