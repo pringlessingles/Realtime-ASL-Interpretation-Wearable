@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 import queue
+import sys
 import threading
 import time
 from typing import Callable, List, Optional, Sequence, Tuple
@@ -331,6 +332,13 @@ def start_sentence_worker(latest: LatestState, quiet_sec: float) -> None:
         return
 
     def work() -> None:
+        # Load the model into memory now, so the first real sentence does not pay the 5-10 s load.
+        try:
+            started = time.monotonic()
+            gloss_to_sentence(["water", "want"])
+            print(f"[sentence] model warm-up {time.monotonic() - started:.1f}s")
+        except Exception as exc:
+            print(f"[sentence] warm-up failed: {exc!r}")
         while True:
             time.sleep(0.3)
             pending = latest.pending_sentence(quiet_sec)
@@ -350,6 +358,14 @@ def start_sentence_worker(latest: LatestState, quiet_sec: float) -> None:
 
 
 def main() -> None:
+    if "--unpair" in sys.argv[1:]:
+        # Free the one-phone lock without loading TensorFlow: the next phone to open the page pairs.
+        from pairing import DEFAULT_PAIRING_FILE, Pairing
+
+        Pairing(env_str("PAIRING_FILE", DEFAULT_PAIRING_FILE)).unpair()
+        print("Unpaired. The next phone to open the page becomes the owner.")
+        return
+
     host = env_str("HOST", "0.0.0.0")
     port = env_int("PORT", 5000)
     preview_http = env_bool("PREVIEW_HTTP", False)
@@ -438,6 +454,15 @@ def main() -> None:
         try:
             from preview_http import PreviewHTTPServer
 
+            from pairing import DEFAULT_PAIRING_FILE, Pairing
+
+            # One paired phone at a time (PREVIEW_PAIRING=0 turns the lock off for development).
+            pairing = (
+                Pairing(env_str("PAIRING_FILE", DEFAULT_PAIRING_FILE))
+                if env_bool("PREVIEW_PAIRING", True)
+                else None
+            )
+            use_https = env_bool("PREVIEW_HTTPS", False)
             preview_server = PreviewHTTPServer(
                 latest_state=latest,
                 host="0.0.0.0",
@@ -445,7 +470,12 @@ def main() -> None:
                 max_fps=float(preview_fps),
                 width=preview_width,
                 quality=preview_quality,
+                pairing=pairing,
+                https=use_https,
+                https_host=env_str("PREVIEW_HTTPS_HOST", "10.42.0.1"),
             )
+            lock_text = "off" if pairing is None else ("paired" if pairing.paired else "waiting for first phone")
+            print(f"[preview] one-phone lock: {lock_text}; https={'on' if use_https else 'off'}")
             threading.Thread(
                 target=preview_server.serve_forever,
                 name="preview-http",
