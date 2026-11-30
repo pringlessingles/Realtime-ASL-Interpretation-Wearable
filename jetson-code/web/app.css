@@ -136,9 +136,68 @@ body {
 .empty { color: var(--muted); font-size: 15px; }
 .empty[hidden] { display: none; }
 
+.tag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(45, 212, 191, 0.25);
+}
+.tag[hidden] { display: none; }
+
+/* Speaker button: off by default, text is always shown whether it is on or off. */
+.voice {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.voice svg { width: 24px; height: 24px; }
+.voice:hover { border-color: var(--accent); }
+.voice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.voice .waves { display: none; }
+.voice[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: rgba(45, 212, 191, 0.45);
+}
+.voice[aria-pressed="true"] .waves { display: inline; }
+.voice[aria-pressed="true"] .mute { display: none; }
+
+.voice-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+}
+.voice-bar[hidden], .debug[hidden] { display: none; }
+.voice-bar input[type="range"] { accent-color: var(--accent); width: 140px; }
+.voice-hint { color: var(--warn); }
+.voice-hint:empty { display: none; }
+
+.debug {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  background: var(--panel);
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  padding: 8px 12px;
+}
+
 @media (min-width: 820px) {
   .app { grid-template-columns: 1.7fr 1fr; align-items: start; }
-  .top, .said { grid-column: 1 / -1; }
-  .video { grid-column: 1; grid-row: 2 / span 1; }
-  .sign { grid-column: 2; grid-row: 2; align-self: stretch; }
+  .top, .said, .voice-bar, .debug { grid-column: 1 / -1; }
+  .video { grid-column: 1; }
+  .sign { grid-column: 2; align-self: stretch; }
 }

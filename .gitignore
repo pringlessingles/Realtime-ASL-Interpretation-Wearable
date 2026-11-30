@@ -185,3 +185,8 @@ dependencies.lock
 
 # Local subtree / component checkouts (if present)
 ov5647_capture/esp-wifi-remote/
+
+# one-phone pairing state and the self-signed viewer certificate
+jetson-code/.paired
+jetson-code/.paired.tmp
+jetson-code/.certs/
