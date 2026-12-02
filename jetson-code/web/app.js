@@ -179,7 +179,7 @@
       }
       prevEnglish = sentence;
     }
-    empty.hidden = s.glosses.length > 0;
+    empty.hidden = s.glosses.length > 0 || !!s.english;
   }
 
   function offline() {
