@@ -58,6 +58,11 @@ class JpegBroadcaster:
             if remaining > 0:
                 time.sleep(remaining)
 
+    def latest(self) -> Tuple[int, Optional[bytes]]:
+        """Return the newest JPEG immediately; never queue frames for a browser."""
+        with self._cond:
+            return self._seq, self._jpeg
+
     def wait_for_next(self, last_seq: int, timeout: float = 2.0) -> Tuple[int, Optional[bytes]]:
         """Block until a JPEG newer than last_seq exists. Returns (seq, jpeg or None on timeout)."""
         with self._cond:

@@ -362,14 +362,16 @@ Runtime inference does not require WAN. **Provisioning** the Jetson/container (D
 - **`DECODED_QUEUE_SIZE`** (default `2`) — latest decoded RGB frames retained
   for inference
 - **`STATS_INTERVAL_SEC`** (default `5`) — pipeline performance log interval
-- **`TCP_RCVBUF_BYTES`** (default `524288`) — optional larger TCP receive buffer for the ingest socket (`tcp_ingest_server.py`, `decode_jpeg_tcp.py`)
+- **`TCP_IDLE_TIMEOUT_SEC`** (default `10`) — reconnect after this many seconds without receiving any bytes; partial headers and payloads survive shorter pauses. A `[tcp] receive stalled` warning identifies the byte position where input paused. This does not repair a stalled camera or Wi-Fi link.
 - **`PREVIEW_HTTP`** (default `0`) — if `1`, start a local MJPEG preview server (browser view of the decoded stream)
 - **`PREVIEW_PORT`** (default `8000`) — port for the MJPEG preview server
 - **`PREVIEW_MAX_SENTENCE`** (default `5`) — max number of gloss tokens shown in the preview “sentence” bar
-- **`PREVIEW_FPS`** (default `30`) — max refresh rate of the preview page (decoding and inference are not limited by this)
+- **`PREVIEW_FPS`** (default `15`) — maximum preview JPEG encoding rate; the web viewer requests up to 15 images per second, one at a time
 - **`PREVIEW_WIDTH`** (default `640`) — preview width in pixels; frames are shrunk before color conversion and JPEG encoding (`0` keeps the decoded size)
 - **`PREVIEW_JPEG_QUALITY`** (default `75`) — preview JPEG quality
 - **`PREVIEW_LANDMARKS`** (default `1`) — draw the MediaPipe skeleton (pose and hands) on the preview
+- **`PREVIEW_LANDMARK_MAX_AGE_MS`** (default `250`) — allow a recent skeleton over the newest video; age is measured from the source frame's decode time, including inference queue/processing time. Older skeletons are hidden. This affects only the display.
+- **`H264_THREAD_TYPE`**, **`H264_THREADS`** (defaults `SLICE`, `2`) — decoder threading shared with `standalone_preview.py`. Slice threading avoids buffering future frames for frame-level parallelism. `AUTO` with `0` threads restores automatic frame/slice threading for comparison.
 The next settings default to the value in `model_meta.json` next to the model; the default in brackets is only used when the meta file has no value.
 
 - **`MODEL_COMPLEXITY`** (meta `model_complexity`, else `0`) — MediaPipe Pose/Hands complexity: `0` fastest, `1`, `2` slowest. The model must see the same landmarks it was trained on, so only change this if you retrain with the same value
@@ -423,8 +425,16 @@ Then open the preview page in a browser:
 What the page shows: the decoded video (every frame, not only the ones the model has processed),
 the MediaPipe skeleton, the recognized-word sentence bar, and the per-class probability bars. The video
 is shrunk to `PREVIEW_WIDTH` and refreshed at most `PREVIEW_FPS` times per second, and each frame is
-JPEG-encoded once and shared by all open tabs. Skeleton and probabilities update at the model's own
-rate, so they can lag the video slightly.
+JPEG-encoded once and shared by all open tabs. The web viewer requests `/api/frame.jpg` one image
+at a time, waiting for download and image decode before requesting another. Slow viewers skip to
+the newest available image, avoiding an accumulating MJPEG playback backlog. `/stream.mjpg` remains
+available for older clients. Reload the browser page after updating to activate the new viewer.
+
+Skeleton and probabilities update at the model's own rate. The skeleton is allowed a small processing
+offset (up to `PREVIEW_LANDMARK_MAX_AGE_MS` from its source frame), then hidden until a recent result
+arrives. Video continues independently. The Live indicator clears after two seconds without a decoded
+frame. Neither timestamp measures camera capture age; camera/network buffering can precede decoding.
+The main app finishes TensorFlow graph warm-up before accepting video.
 
 Camera-only check (no model, no TensorFlow): `python3 standalone_preview.py` serves the same kind of
 page on port 8000 and prints a `[stats] decoded=...fps rx=...Mbps` line every 5 seconds. Options:

@@ -109,6 +109,10 @@ class LatestState:
     version: int = 0
     # JPEG rendering changes only for a new image or a matching overlay.
     preview_version: int = 0
+    landmark_max_age_sec: float = 0.25
+    latest_landmarks_ts: float = 0.0
+    latest_frame_ts: float = 0.0
+    latest_stream_id: int = 0
     # Web viewer: the English sentence for the current gloss list, infer fps, and when the last gloss came in.
     english: str = ""
     infer_fps: float = 0.0
@@ -120,7 +124,7 @@ class LatestState:
             self.latest_frame_bgr = frame_bgr.copy()
             self.version += 1
 
-    def update_frame_rgb(self, frame_rgb: np.ndarray) -> None:
+    def update_frame_rgb(self, frame_rgb: np.ndarray, *, stream_id: int = 0) -> None:
         """Store the newest decoded frame without copying or converting it.
 
         Called from the decode thread for every frame, so the preview shows
@@ -128,23 +132,33 @@ class LatestState:
         """
         with self._lock:
             self.latest_frame_rgb = frame_rgb
-            self.latest_landmarks = None
+            self.latest_frame_ts = time.monotonic()
+            if stream_id != self.latest_stream_id:
+                self.latest_landmarks = None
+            self.latest_stream_id = stream_id
             self.version += 1
             self.preview_version += 1
 
     def set_inference(
         self, probs: Optional[np.ndarray], landmarks: Optional[dict],
         *, frame_rgb: Optional[np.ndarray] = None,
+        frame_ts: Optional[float] = None, stream_id: int = 0,
     ) -> None:
         with self._lock:
             self.latest_probs = None if probs is None else np.array(probs, copy=True)
-            # Inference must never overwrite the live image or paint an older
-            # skeleton onto a newer one. Both threads share this exact array.
+            # Inference takes longer than a camera frame on the Nano. Permit a
+            # recent skeleton, with age measured from its source frame rather
+            # than completion, without holding back the live video.
+            source_ts = frame_ts
+            if source_ts is None and frame_rgb is self.latest_frame_rgb:
+                source_ts = self.latest_frame_ts
             if (
-                frame_rgb is not None and frame_rgb is self.latest_frame_rgb
+                source_ts is not None and stream_id == self.latest_stream_id
+                and 0 <= time.monotonic() - source_ts <= self.landmark_max_age_sec
                 and (landmarks is not None or self.latest_landmarks is not None)
             ):
                 self.latest_landmarks = landmarks
+                self.latest_landmarks_ts = source_ts
                 self.preview_version += 1
             self.version += 1
 
@@ -212,7 +226,7 @@ class LatestState:
                 "english": self.english,
                 "top": top,
                 "confidence": round(conf, 3),
-                "has_frame": self.latest_frame_rgb is not None,
+                "has_frame": self.latest_frame_rgb is not None and time.monotonic() - self.latest_frame_ts < 2.0,
                 "fps": round(self.infer_fps, 1),
             }
 
@@ -222,6 +236,9 @@ class LatestState:
         The frame array is shared, not copied; callers must only read it.
         """
         with self._lock:
+            if self.latest_landmarks is not None and time.monotonic() - self.latest_landmarks_ts > self.landmark_max_age_sec:
+                self.latest_landmarks = None
+                self.preview_version += 1
             return (
                 self.preview_version,
                 self.latest_frame_rgb,
@@ -247,6 +264,7 @@ class DecodedWorkFrame:
     rgb: np.ndarray
     received_ts: float
     stream_id: int = 0
+    decoded_ts: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -469,7 +487,10 @@ def main() -> None:
         maxsize=env_int("DECODED_QUEUE_SIZE", 2)
     )
     stats = PipelineStats()
-    latest = LatestState(actions=settings["actions"], max_sentence=preview_max_sentence)
+    latest = LatestState(
+        actions=settings["actions"], max_sentence=preview_max_sentence,
+        landmark_max_age_sec=max(0.0, env_float("PREVIEW_LANDMARK_MAX_AGE_MS", 250.0)) / 1000.0,
+    )
 
     if preview_http:
         try:
@@ -538,7 +559,7 @@ def main() -> None:
                 stats.add("decoded")
                 if preview_http:
                     # Show every decoded frame; do not wait for inference.
-                    latest.update_frame_rgb(decoded.rgb)
+                    latest.update_frame_rgb(decoded.rgb, stream_id=payload.stream_id)
                 if not sampler.keep():
                     continue  # skipped by FRAME_STRIDE; the model only sees every Nth frame
                 work = DecodedWorkFrame(
@@ -577,7 +598,7 @@ def main() -> None:
     def finish_stopped_stream() -> None:
         pending = latest.take_glosses()
         if pending is None:
-            print("[sentence] button stop with no stored words")
+            print("[sentence] stream ended with no stored words")
             return
         if env_bool("SENTENCE_LLM", True):
             sentence_jobs.put(pending)
@@ -592,6 +613,7 @@ def main() -> None:
         on_frame=on_payload,
         on_connect=on_stream_connect,
         on_disconnect=on_stream_disconnect,
+        idle_timeout=env_float("TCP_IDLE_TIMEOUT_SEC", 10.0),
     )
     threading.Thread(
         target=server.serve_forever,
@@ -660,7 +682,10 @@ def main() -> None:
             if preview_http:
                 try:
                     landmarks = infer.preview_landmarks() if preview_landmarks else None
-                    latest.set_inference(infer.last_probs, landmarks, frame_rgb=work.rgb)
+                    latest.set_inference(
+                        infer.last_probs, landmarks, frame_rgb=work.rgb,
+                        frame_ts=work.decoded_ts, stream_id=work.stream_id,
+                    )
                 except Exception:
                     pass
 

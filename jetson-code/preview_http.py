@@ -9,7 +9,7 @@ import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional, Sequence, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
@@ -30,7 +30,7 @@ _STATIC_TYPES = {
 
 # The page loads only its own files. No inline scripts, no outside hosts, no framing.
 _PAGE_CSP = (
-    "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 )
 _DENIED_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
@@ -278,11 +278,14 @@ class PreviewHTTPServer:
                 *,
                 csp: str = _PAGE_CSP,
                 cookie: Optional[str] = None,
+                frame_sequence: Optional[int] = None,
             ) -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self._common_headers(csp)
+                if frame_sequence is not None:
+                    self.send_header("X-Frame-Sequence", str(frame_sequence))
                 if cookie:
                     flags = "HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"
                     if secure:
@@ -361,6 +364,18 @@ class PreviewHTTPServer:
                     state = dict(latest_state.api_state())
                     state["paired"] = pairing is not None
                     self._send(200, "application/json", json.dumps(state).encode("utf-8"))
+                    return
+
+                if route == "/api/frame.jpg":
+                    if not self._authorized():
+                        self._deny(page=False)
+                        return
+                    seq, jpg = broadcaster.latest()
+                    after = parse_qs(urlsplit(self.path).query).get("after", [""])[0]
+                    if jpg is None or after == str(seq):
+                        self._send(204, "image/jpeg", b"")
+                    else:
+                        self._send(200, "image/jpeg", jpg, frame_sequence=seq)
                     return
 
                 if route == "/stream.mjpg":

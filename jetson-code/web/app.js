@@ -207,6 +207,44 @@
     });
   });
 
+  // Fetch the newest JPEG only after the previous one has been decoded. A slow
+  // phone never builds a stream of old JPEGs in its HTTP/browser buffers.
+  var frameSeq = "", frameUrl = null;
+  async function pullFrame() {
+    if (document.visibilityState === "hidden") {
+      setTimeout(pullFrame, 500);
+      return;
+    }
+    var started = performance.now(), pause = 67, nextUrl = null;
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 2000);
+    try {
+      var response = await fetch("/api/frame.jpg?after=" + encodeURIComponent(frameSeq), {
+        cache: "no-store", credentials: "same-origin", signal: controller.signal
+      });
+      if (response.status === 403) { window.location.reload(); return; }
+      if (response.status !== 204) {
+        if (!response.ok) throw new Error("preview HTTP " + response.status);
+        nextUrl = URL.createObjectURL(await response.blob());
+        var image = new Image();
+        image.src = nextUrl;
+        await image.decode();
+        $("stream").src = nextUrl;
+        if (frameUrl) URL.revokeObjectURL(frameUrl);
+        frameUrl = nextUrl;
+        nextUrl = null;
+        frameSeq = response.headers.get("X-Frame-Sequence") || "";
+      }
+    } catch (_error) {
+      pause = 500;  // retry after a temporary Wi-Fi loss without reloading the page
+    } finally {
+      clearTimeout(timer);
+      if (nextUrl) URL.revokeObjectURL(nextUrl);
+      setTimeout(pullFrame, Math.max(0, pause - (performance.now() - started)));
+    }
+  }
+
+  pullFrame();
   renderDebug();
   poll();
 })();

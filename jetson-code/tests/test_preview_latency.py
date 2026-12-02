@@ -3,6 +3,7 @@
 from fractions import Fraction
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -34,7 +35,7 @@ class PreviewFreshnessTests(unittest.TestCase):
         self.assertEqual(current_version, version)  # no redundant JPEG of the same image
         np.testing.assert_array_equal(probs, [0.9])  # prediction delivery is unaffected
 
-    def test_matching_overlay_is_cleared_when_video_advances(self):
+    def test_recent_overlay_survives_video_advance_then_expires(self):
         state = LatestState(actions=[])
         frame = np.zeros((36, 64, 3), dtype=np.uint8)
         state.update_frame_rgb(frame)
@@ -44,7 +45,38 @@ class PreviewFreshnessTests(unittest.TestCase):
         self.assertIs(state.preview_snapshot()[-1], landmarks)
         self.assertGreater(state.preview_snapshot()[0], version)
         state.update_frame_rgb(frame.copy())
+        self.assertIs(state.preview_snapshot()[-1], landmarks)
+        state.latest_landmarks_ts = time.monotonic() - 1.0
         self.assertIsNone(state.preview_snapshot()[-1])
+
+    def test_recent_inference_can_overlay_live_video_without_replacing_it(self):
+        state = LatestState(actions=[], landmark_max_age_sec=10.0)
+        older = np.zeros((36, 64, 3), dtype=np.uint8)
+        newer = np.ones_like(older)
+        source_ts = time.monotonic()
+        state.update_frame_rgb(older, stream_id=1)
+        state.update_frame_rgb(newer, stream_id=1)
+        landmarks = {"lh": [[0.5, 0.5]]}
+        state.set_inference(None, landmarks, frame_rgb=older, frame_ts=source_ts, stream_id=1)
+        self.assertIs(state.preview_snapshot()[1], newer)
+        self.assertIs(state.preview_snapshot()[-1], landmarks)
+
+    def test_old_stream_or_expired_source_cannot_overlay_current_stream(self):
+        state = LatestState(actions=[])
+        frame = np.zeros((36, 64, 3), dtype=np.uint8)
+        state.update_frame_rgb(frame, stream_id=2)
+        landmarks = {"lh": [[0.5, 0.5]]}
+        state.set_inference(None, landmarks, frame_ts=time.monotonic(), stream_id=1)
+        self.assertIsNone(state.preview_snapshot()[-1])
+        state.set_inference(None, landmarks, frame_ts=time.monotonic() - 1.0, stream_id=2)
+        self.assertIsNone(state.preview_snapshot()[-1])
+
+    def test_live_indicator_expires_when_no_more_frames_arrive(self):
+        state = LatestState(actions=[])
+        state.update_frame_rgb(np.zeros((36, 64, 3), dtype=np.uint8))
+        self.assertTrue(state.api_state()["has_frame"])
+        state.latest_frame_ts -= 3.0
+        self.assertFalse(state.api_state()["has_frame"])
 
     def test_word_and_probability_updates_do_not_reencode_video(self):
         state = LatestState(actions=["water"])
