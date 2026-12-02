@@ -51,7 +51,7 @@ def env_bool(name: str, default: bool) -> bool:
 
 
 DEFAULT_MODEL_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "models", "asl_32word_test1", "asl_32word_test1.h5"
+    os.path.dirname(os.path.abspath(__file__)), "models", "asl_32word_v3", "asl_32word_v3.h5"
 )
 
 
