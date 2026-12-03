@@ -23,6 +23,30 @@ class WordListTests(unittest.TestCase):
             self.assertEqual(tuple(a for a in actions if a != "_idle"), C.WORDS, name)
 
 
+class PartTests(unittest.TestCase):
+    def test_three_parts_split_the_36_words_with_no_overlap(self):
+        parts = [C.words_for_part(n, 3) for n in (1, 2, 3)]
+        self.assertEqual([len(p) for p in parts], [12, 12, 12])
+        self.assertEqual(tuple(w for p in parts for w in p), C.WORDS)
+
+    def test_bad_part_is_rejected(self):
+        for bad in (0, 4):
+            with self.assertRaises(ValueError):
+                C.words_for_part(bad, 3)
+
+    def test_part_gives_36_clips_for_a_person(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            words = C.words_for_part(2, 3)
+            self.assertEqual(len(C.plan(Path(tmp), "min", words, 3)), 36)
+
+    def test_part_and_words_cannot_be_mixed(self):
+        self.assertEqual(C.main(["--signer", "aaron", "--list", "--part", "1", "--words", "yes"]), 2)
+
+    def test_part_list_runs_without_a_camera(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(C.main(["--signer", "aaron", "--part", "3", "--list", "--output", tmp]), 0)
+
+
 class SignerTests(unittest.TestCase):
     def test_clean_signer(self):
         self.assertEqual(C.clean_signer("  Aaron_Lee "), "aaron-lee")

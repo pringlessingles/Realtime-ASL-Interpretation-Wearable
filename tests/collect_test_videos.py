@@ -1,7 +1,8 @@
 """Record test clips of all 36 words with the laptop webcam: 3 takes of each word by default.
 
     python tests/collect_test_videos.py --signer aaron
-    python tests/collect_test_videos.py --signer aaron --words help pain   # only some words
+    python tests/collect_test_videos.py --signer aaron --part 1            # one person's 12 of the 36 words
+    python tests/collect_test_videos.py --signer aaron --words help pain   # or name the words yourself
     python tests/collect_test_videos.py --signer aaron --list              # show what is left, no camera
 
 Clips are saved as tests/videos/<word>/<word>_<signer>_<NNN>.mp4 (640 x 360, 30 FPS, 3 seconds, the same
@@ -62,6 +63,14 @@ def plan(output: Path, signer: str, words, takes: int) -> list[tuple[str, int]]:
     return todo
 
 
+def words_for_part(part: int, parts: int = 3) -> list[str]:
+    """One person's share of the word list: part 1 of 3 is words 1-12, part 2 is 13-24, part 3 is 25-36."""
+    if parts < 1 or not 1 <= part <= parts:
+        raise ValueError(f"--part must be between 1 and {parts}.")
+    size = math.ceil(len(WORDS) / parts)
+    return list(WORDS[(part - 1) * size:part * size])
+
+
 def clip_path(output: Path, word: str, signer: str, number: int) -> Path:
     return output / word / f"{word}_{signer}_{number:03d}.mp4"
 
@@ -70,8 +79,11 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--signer", required=True, help="Name of the person signing, e.g. aaron.")
     ap.add_argument("--takes", type=int, default=3, help="Clips per word for this signer (default: 3).")
-    ap.add_argument("--words", nargs="+", choices=WORDS, default=list(WORDS), metavar="WORD",
-                    help="Only these words (default: all 36).")
+    ap.add_argument("--part", type=int, help="Record only this person's share of the words: 1, 2 or 3 "
+                    "(12 words each, see --parts). Use --list to see the words.")
+    ap.add_argument("--parts", type=int, default=3, help="How many people share the words (default: 3).")
+    ap.add_argument("--words", nargs="+", choices=WORDS, metavar="WORD",
+                    help="Or name the words yourself (default: all 36).")
     ap.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Folder for the clips (default: tests/videos).")
     ap.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0).")
     ap.add_argument("--fps", type=int, default=30, help="Frames per second (default: 30).")
@@ -85,6 +97,12 @@ def parse_args(argv=None):
 
 def validate(args) -> tuple[str, int]:
     signer = clean_signer(args.signer)
+    if args.part is not None and args.words:
+        raise ValueError("Use either --part or --words, not both.")
+    if args.part is not None:
+        args.words = words_for_part(args.part, args.parts)
+    elif not args.words:
+        args.words = list(WORDS)
     if args.takes < 1 or args.fps < 1 or args.camera < 0 or args.countdown < 0:
         raise ValueError("--takes and --fps must be positive; --camera and --countdown cannot be negative.")
     if any(size <= 0 or size % 2 for size in (args.width, args.height)):
@@ -167,8 +185,9 @@ def main(argv=None) -> int:
     if args.list:
         words_left = sorted({w for w, _ in todo}, key=args.words.index)
         print(f"{len(todo)} clips left for '{signer}' ({len(args.words)} words x {args.takes} takes).")
-        if words_left:
-            print("Words with clips missing: " + ", ".join(words_left))
+        print("Words: " + ", ".join(args.words))
+        if words_left and len(words_left) != len(args.words):
+            print("Still missing clips: " + ", ".join(words_left))
         return 0
     if not todo:
         print(f"Nothing to do: '{signer}' already has {args.takes} clips for every chosen word.")
