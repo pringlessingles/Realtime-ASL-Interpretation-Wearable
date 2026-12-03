@@ -107,6 +107,8 @@ class LatestState:
     latest_landmarks: Optional[dict] = None
     # Bumped on every change so the preview can skip re-encoding unchanged data.
     version: int = 0
+    # JPEG rendering changes only for a new image or a matching overlay.
+    preview_version: int = 0
     # Web viewer: the English sentence for the current gloss list, infer fps, and when the last gloss came in.
     english: str = ""
     infer_fps: float = 0.0
@@ -126,12 +128,24 @@ class LatestState:
         """
         with self._lock:
             self.latest_frame_rgb = frame_rgb
+            self.latest_landmarks = None
             self.version += 1
+            self.preview_version += 1
 
-    def set_inference(self, probs: Optional[np.ndarray], landmarks: Optional[dict]) -> None:
+    def set_inference(
+        self, probs: Optional[np.ndarray], landmarks: Optional[dict],
+        *, frame_rgb: Optional[np.ndarray] = None,
+    ) -> None:
         with self._lock:
             self.latest_probs = None if probs is None else np.array(probs, copy=True)
-            self.latest_landmarks = landmarks
+            # Inference must never overwrite the live image or paint an older
+            # skeleton onto a newer one. Both threads share this exact array.
+            if (
+                frame_rgb is not None and frame_rgb is self.latest_frame_rgb
+                and (landmarks is not None or self.latest_landmarks is not None)
+            ):
+                self.latest_landmarks = landmarks
+                self.preview_version += 1
             self.version += 1
 
     def push_gloss(self, gloss: str) -> None:
@@ -153,6 +167,28 @@ class LatestState:
             self.gloss_seq += 1
             self.version += 1
 
+    def take_glosses(self) -> Optional[Tuple[int, List[str]]]:
+        """Hand the stored words to the sentence step and clear the list.
+
+        The English sentence already on screen is kept, and gloss_seq stays the same so the
+        sentence for these words can still be stored when it comes back.
+        """
+        with self._lock:
+            if not self.latest_sentence:
+                return None
+            glosses = list(self.latest_sentence)
+            self.latest_sentence = []
+            self.version += 1
+            return self.gloss_seq, glosses
+
+    def drop_unsent_glosses(self) -> None:
+        """Drop stored words without sending them. Keeps the sentence on screen."""
+        with self._lock:
+            if not self.latest_sentence:
+                return
+            self.latest_sentence = []
+            self.version += 1
+
     def set_english(self, text: str, for_seq: int) -> None:
         """Store the sentence only if the gloss list has not changed since it was requested."""
         with self._lock:
@@ -162,15 +198,6 @@ class LatestState:
     def set_infer_fps(self, fps: float) -> None:
         with self._lock:
             self.infer_fps = fps
-
-    def pending_sentence(self, quiet_sec: float) -> Optional[Tuple[int, List[str]]]:
-        """(seq, glosses) once signing has paused for quiet_sec and no sentence exists yet, else None."""
-        with self._lock:
-            if not self.latest_sentence or self.english:
-                return None
-            if time.monotonic() - self.last_gloss_ts < quiet_sec:
-                return None
-            return self.gloss_seq, list(self.latest_sentence)
 
     def api_state(self) -> dict:
         """JSON for the web viewer. Does not touch the frame, so polling is cheap."""
@@ -196,7 +223,7 @@ class LatestState:
         """
         with self._lock:
             return (
-                self.version,
+                self.preview_version,
                 self.latest_frame_rgb,
                 list(self.latest_sentence),
                 None if self.latest_probs is None else np.array(self.latest_probs, copy=True),
@@ -219,6 +246,7 @@ class LatestState:
 class DecodedWorkFrame:
     rgb: np.ndarray
     received_ts: float
+    stream_id: int = 0
 
 
 @dataclass
@@ -319,11 +347,12 @@ def start_stats_reporter(
     threading.Thread(target=report, name="pipeline-stats", daemon=True).start()
 
 
-def start_sentence_worker(latest: LatestState, quiet_sec: float) -> None:
-    """Turn the signed words into one English sentence after signing pauses, off the inference thread.
+def start_sentence_worker(latest: LatestState, jobs: "queue.Queue") -> None:
+    """Turn a finished word list into one English sentence, off the inference thread.
 
-    Uses a local Ollama model (gloss_to_sentence.py). If Ollama is missing or slow the plain words come
-    back, and decode and inference are never blocked either way.
+    The glasses button decides when a list is finished. This thread only runs Ollama for lists
+    the button already handed over. If Ollama is missing or slow the plain words come back, and
+    decode and inference are never blocked either way.
     """
     try:
         from gloss_to_sentence import gloss_to_sentence
@@ -340,11 +369,7 @@ def start_sentence_worker(latest: LatestState, quiet_sec: float) -> None:
         except Exception as exc:
             print(f"[sentence] warm-up failed: {exc!r}")
         while True:
-            time.sleep(0.3)
-            pending = latest.pending_sentence(quiet_sec)
-            if pending is None:
-                continue
-            seq, glosses = pending
+            seq, glosses = jobs.get()
             try:
                 text = gloss_to_sentence(glosses)
             except Exception as exc:
@@ -354,24 +379,17 @@ def start_sentence_worker(latest: LatestState, quiet_sec: float) -> None:
             latest.set_english(text, seq)
 
     threading.Thread(target=work, name="sentence-llm", daemon=True).start()
-    print("[sentence] worker on (SENTENCE_LLM=0 turns it off)")
+    print("[sentence] worker on; a stream-button stop sends the stored words")
 
 
 def main() -> None:
-    if "--unpair" in sys.argv[1:]:
-        # Free the one-phone lock without loading TensorFlow: the next phone to open the page pairs.
-        from pairing import DEFAULT_PAIRING_FILE, Pairing
-
-        Pairing(env_str("PAIRING_FILE", DEFAULT_PAIRING_FILE)).unpair()
-        print("Unpaired. The next phone to open the page becomes the owner.")
-        return
-
     host = env_str("HOST", "0.0.0.0")
     port = env_int("PORT", 5000)
     preview_http = env_bool("PREVIEW_HTTP", False)
     preview_port = env_int("PREVIEW_PORT", 8000)
-    preview_max_sentence = env_int("PREVIEW_MAX_SENTENCE", 5)
-    preview_fps = env_int("PREVIEW_FPS", 30)
+    # The button ends a phrase, so keep enough words for a full one (it used to hold only 5).
+    preview_max_sentence = env_int("PREVIEW_MAX_SENTENCE", 12)
+    preview_fps = env_int("PREVIEW_FPS", 15)
     preview_width = env_int("PREVIEW_WIDTH", 640)
     preview_quality = env_int("PREVIEW_JPEG_QUALITY", 75)
     preview_landmarks = env_bool("PREVIEW_LANDMARKS", True)
@@ -401,6 +419,9 @@ def main() -> None:
     )
     def fast_predict(x):
         return model(x, training=False)
+
+    # Finish graph compilation before accepting camera traffic.
+    fast_predict(np.zeros((1, settings["sequence_length"], FEATURE_DIM), dtype=np.float32)).numpy()
 
     infer = HolisticLSTMInfer(
         model=model,
@@ -454,11 +475,12 @@ def main() -> None:
         try:
             from preview_http import PreviewHTTPServer
 
-            from pairing import DEFAULT_PAIRING_FILE, Pairing
+            from pairing import DEFAULT_IDLE_SEC, Pairing
 
-            # One paired phone at a time (PREVIEW_PAIRING=0 turns the lock off for development).
+            # One phone at a time; the slot frees itself after PAIRING_IDLE_SEC without contact
+            # (PREVIEW_PAIRING=0 turns the lock off for development).
             pairing = (
-                Pairing(env_str("PAIRING_FILE", DEFAULT_PAIRING_FILE))
+                Pairing(env_float("PAIRING_IDLE_SEC", DEFAULT_IDLE_SEC))
                 if env_bool("PREVIEW_PAIRING", True)
                 else None
             )
@@ -474,7 +496,7 @@ def main() -> None:
                 https=use_https,
                 https_host=env_str("PREVIEW_HTTPS_HOST", "10.42.0.1"),
             )
-            lock_text = "off" if pairing is None else ("paired" if pairing.paired else "waiting for first phone")
+            lock_text = "off" if pairing is None else f"one phone at a time, frees after {pairing.idle_sec:g}s idle"
             print(f"[preview] one-phone lock: {lock_text}; https={'on' if use_https else 'off'}")
             threading.Thread(
                 target=preview_server.serve_forever,
@@ -522,6 +544,7 @@ def main() -> None:
                 work = DecodedWorkFrame(
                     rgb=decoded.rgb,
                     received_ts=payload.received_ts,
+                    stream_id=payload.stream_id,
                 )
                 if put_latest(decoded_q, work):
                     stats.add("decoded_drops")
@@ -532,7 +555,44 @@ def main() -> None:
         daemon=True,
     ).start()
 
-    server = TCPIngestServer(host=host, port=port, on_frame=on_payload)
+    # The glasses button opens and closes the camera connection. Stop sends the stored words
+    # to Ollama; start drops any words that were never sent. finish_stream holds the id of a
+    # stream that has stopped and still needs its words sent.
+    sentence_jobs: "queue.Queue" = queue.Queue()
+    finish_lock = threading.Lock()
+    finish_stream: dict = {"id": None}
+
+    def on_stream_connect(stream_id: int) -> None:
+        with finish_lock:
+            finishing = finish_stream["id"] is not None
+        if not finishing:
+            latest.drop_unsent_glosses()
+        print(f"[sentence] stream {stream_id} started")
+
+    def on_stream_disconnect(stream_id: int) -> None:
+        with finish_lock:
+            finish_stream["id"] = stream_id
+        print(f"[sentence] stream {stream_id} stopped")
+
+    def finish_stopped_stream() -> None:
+        pending = latest.take_glosses()
+        if pending is None:
+            print("[sentence] button stop with no stored words")
+            return
+        if env_bool("SENTENCE_LLM", True):
+            sentence_jobs.put(pending)
+        else:
+            seq, glosses = pending
+            latest.set_english(" ".join(glosses), seq)
+        print(f"[sentence] sending {' '.join(pending[1])}")
+
+    server = TCPIngestServer(
+        host=host,
+        port=port,
+        on_frame=on_payload,
+        on_connect=on_stream_connect,
+        on_disconnect=on_stream_disconnect,
+    )
     threading.Thread(
         target=server.serve_forever,
         name="tcp-ingest",
@@ -548,7 +608,7 @@ def main() -> None:
     )
 
     if env_bool("SENTENCE_LLM", True):
-        start_sentence_worker(latest, quiet_sec=env_float("SENTENCE_QUIET_SEC", 1.5))
+        start_sentence_worker(latest, sentence_jobs)
 
     print(
         f"[main] listening {host}:{port}, payload={payload_format}, "
@@ -557,7 +617,39 @@ def main() -> None:
 
     try:
         while True:
-            work = decoded_q.get()
+            try:
+                work = decoded_q.get(timeout=0.2)
+            except queue.Empty:
+                # The button has stopped the stream and every frame already received is inferred.
+                # The short wait covers a frame still inside the decoder, not a signing pause.
+                with finish_lock:
+                    pending_id = finish_stream["id"]
+                if pending_id is not None and payload_q.empty() and decoded_q.empty():
+                    time.sleep(0.3)
+                    with finish_lock:
+                        if (
+                            finish_stream["id"] == pending_id
+                            and payload_q.empty()
+                            and decoded_q.empty()
+                        ):
+                            finish_stream["id"] = None
+                            stopped = True
+                        else:
+                            stopped = False
+                    if stopped:
+                        finish_stopped_stream()
+                continue
+
+            with finish_lock:
+                stopped_id = finish_stream["id"]
+                if stopped_id is not None and work.stream_id != stopped_id:
+                    finish_stream["id"] = None
+                    new_session = True
+                else:
+                    new_session = False
+            if new_session:
+                # The next press already started a new stream. Send the previous words first.
+                finish_stopped_stream()
 
             try:
                 prediction = infer.push_frame(work.rgb)
@@ -568,7 +660,7 @@ def main() -> None:
             if preview_http:
                 try:
                     landmarks = infer.preview_landmarks() if preview_landmarks else None
-                    latest.set_inference(infer.last_probs, landmarks)
+                    latest.set_inference(infer.last_probs, landmarks, frame_rgb=work.rgb)
                 except Exception:
                     pass
 

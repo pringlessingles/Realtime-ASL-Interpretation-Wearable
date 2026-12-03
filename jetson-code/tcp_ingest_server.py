@@ -38,12 +38,16 @@ class TCPIngestServer:
         host: str = "0.0.0.0",
         port: int = 5000,
         on_frame: Optional[Callable[[PayloadFrame], None]] = None,
+        on_connect: Optional[Callable[[int], None]] = None,
+        on_disconnect: Optional[Callable[[int], None]] = None,
         backlog: int = 1,
         max_payload_bytes: int = 8 * 1024 * 1024,
     ):
         self.host = host
         self.port = port
         self.on_frame = on_frame
+        self.on_connect = on_connect
+        self.on_disconnect = on_disconnect
         self.backlog = backlog
         self.max_payload_bytes = max_payload_bytes
         self._stop = threading.Event()
@@ -69,30 +73,36 @@ class TCPIngestServer:
                 with client:
                     stream_id += 1
                     print(f"[tcp] client connected: {addr}")
+                    if self.on_connect is not None:
+                        self.on_connect(stream_id)
                     client.settimeout(10.0)
-                    while not self._stop.is_set():
-                        try:
-                            header = _recv_exact(client, 4)
-                            (length,) = struct.unpack(">I", header)
-                            if length == 0:
-                                continue
-                            if length > self.max_payload_bytes:
-                                raise ConnectionError(
-                                    f"payload length {length} exceeds limit "
-                                    f"{self.max_payload_bytes}"
-                                )
-                            payload = _recv_exact(client, length)
-                            if self.on_frame:
-                                self.on_frame(
-                                    PayloadFrame(
-                                        payload=payload,
-                                        received_ts=time.monotonic(),
-                                        stream_id=stream_id,
+                    try:
+                        while not self._stop.is_set():
+                            try:
+                                header = _recv_exact(client, 4)
+                                (length,) = struct.unpack(">I", header)
+                                if length == 0:
+                                    continue
+                                if length > self.max_payload_bytes:
+                                    raise ConnectionError(
+                                        f"payload length {length} exceeds limit "
+                                        f"{self.max_payload_bytes}"
                                     )
-                                )
-                        except (ConnectionError, OSError) as e:
-                            print(f"[tcp] disconnected: {e}")
-                            break
-                        except socket.timeout:
-                            continue
+                                payload = _recv_exact(client, length)
+                                if self.on_frame:
+                                    self.on_frame(
+                                        PayloadFrame(
+                                            payload=payload,
+                                            received_ts=time.monotonic(),
+                                            stream_id=stream_id,
+                                        )
+                                    )
+                            except (ConnectionError, OSError) as e:
+                                print(f"[tcp] disconnected: {e}")
+                                break
+                            except socket.timeout:
+                                continue
+                    finally:
+                        if self.on_disconnect is not None:
+                            self.on_disconnect(stream_id)
 

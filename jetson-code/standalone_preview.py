@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from jpeg_broadcast import JpegBroadcaster
+from decode_h264 import new_h264_codec
 
 
 class State:
@@ -55,9 +56,7 @@ def recv_exact(sock: socket.socket, size: int) -> bytes:
 
 
 def new_decoder():
-    decoder = av.CodecContext.create("h264", "r")
-    decoder.thread_type = "AUTO"
-    return decoder
+    return new_h264_codec(av)
 
 
 def receiver(state: State, bind_host: str, tcp_port: int) -> None:

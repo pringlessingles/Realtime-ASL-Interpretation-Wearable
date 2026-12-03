@@ -41,6 +41,7 @@ WORDS = [
 DISPLAY_OVERRIDES = {
     "i_me": "I / ME",
     "dont_understand": "DON'T UNDERSTAND",
+    "cant": "CAN'T",
     "iloveyou": "I LOVE YOU",
 }
 

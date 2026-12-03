@@ -365,8 +365,8 @@ Runtime inference does not require WAN. **Provisioning** the Jetson/container (D
 - **`TCP_RCVBUF_BYTES`** (default `524288`) — optional larger TCP receive buffer for the ingest socket (`tcp_ingest_server.py`, `decode_jpeg_tcp.py`)
 - **`PREVIEW_HTTP`** (default `0`) — if `1`, start a local MJPEG preview server (browser view of the decoded stream)
 - **`PREVIEW_PORT`** (default `8000`) — port for the MJPEG preview server
-- **`PREVIEW_MAX_SENTENCE`** (default `5`) — max number of gloss tokens shown in the preview “sentence” bar
-- **`PREVIEW_FPS`** (default `30`) — max refresh rate of the preview page (decoding and inference are not limited by this)
+- **`PREVIEW_MAX_SENTENCE`** (default `12`) — max number of stored words per phrase; the glasses button stops the stream, sends them to Ollama, and clears them
+- **`PREVIEW_FPS`** (default `15`) — max refresh rate of the preview page (decoding and inference are not limited by this)
 - **`PREVIEW_WIDTH`** (default `640`) — preview width in pixels; frames are shrunk before color conversion and JPEG encoding (`0` keeps the decoded size)
 - **`PREVIEW_JPEG_QUALITY`** (default `75`) — preview JPEG quality
 - **`PREVIEW_LANDMARKS`** (default `1`) — draw the MediaPipe skeleton (pose and hands) on the preview
@@ -423,13 +423,33 @@ Then open the preview page in a browser:
 What the page shows: the decoded video (every frame, not only the ones the model has processed),
 the MediaPipe skeleton, the recognized-word sentence bar, and the per-class probability bars. The video
 is shrunk to `PREVIEW_WIDTH` and refreshed at most `PREVIEW_FPS` times per second, and each frame is
-JPEG-encoded once and shared by all open tabs. Skeleton and probabilities update at the model's own
-rate, so they can lag the video slightly.
+JPEG-encoded once and shared by all open tabs. Probabilities update at the model's own rate.
+Skeletons are drawn only when they belong to the exact frame currently displayed. An older
+skeleton is omitted instead of trailing the live video. If inference is slower than capture,
+the skeleton can appear intermittently or be absent while video continues. This changes only
+the preview overlay, not the model inputs or predictions.
 
 Camera-only check (no model, no TensorFlow): `python3 standalone_preview.py` serves the same kind of
 page on port 8000 and prints a `[stats] decoded=...fps rx=...Mbps` line every 5 seconds. Options:
 `--width`, `--fps`, `--quality`, `--tcp-port`, `--http-port`. Never open the TCP port (5000) in a
 browser; it is only for the ESP32.
+
+### Low-latency decoding
+
+Both `main.py` and `standalone_preview.py` default to `H264_THREAD_TYPE=SLICE` and
+`H264_THREADS=2`. Slice threading works within a frame instead of holding frames to decode
+several in parallel. Streams without multiple slices may use only one decoding thread.
+`H264_THREADS=0` lets FFmpeg choose the thread count. For comparison with the old behavior,
+use `H264_THREAD_TYPE=AUTO H264_THREADS=0`; AUTO/FRAME can add frame buffering.
+
+The main app warms its TensorFlow graph before accepting video. Text/probability changes do
+not trigger another JPEG of an unchanged image. Model selection, sampling, landmark extraction,
+and recognition rules are unchanged. Compressed H.264 access units remain ordered.
+
+These changes address software buffering and rendering overhead. They do not establish measured
+camera-to-screen latency: the existing `[stats] latency` starts after payload reception and excludes
+capture, transmission, and browser display. Check sustained throughput and camera-to-screen delay
+on the Jetson; smaller decode buffers cannot compensate for an overloaded decoder.
 
 Notes:
 

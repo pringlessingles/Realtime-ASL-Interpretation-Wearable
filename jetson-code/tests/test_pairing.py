@@ -1,4 +1,4 @@
-"""One-phone lock for the web viewer: token store, every HTTP route, restart, unpair, HTTPS."""
+"""One-phone-at-a-time lock for the web viewer: token store, every HTTP route, idle release, HTTPS."""
 
 import http.client
 import json
@@ -96,22 +96,15 @@ class Client:
 
 
 class PairingStoreTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.path = str(Path(self.dir.name) / ".paired")
-
-    def tearDown(self):
-        self.dir.cleanup()
-
     def test_first_claim_wins_and_second_is_refused(self):
-        p = Pairing(self.path)
+        p = Pairing()
         token = p.claim()
         self.assertTrue(token)
         self.assertIsNone(p.claim())
         self.assertTrue(p.paired)
 
     def test_token_is_checked(self):
-        p = Pairing(self.path)
+        p = Pairing()
         token = p.claim()
         self.assertTrue(p.is_valid_token(token))
         self.assertFalse(p.is_valid_token(token + "x"))
@@ -119,35 +112,49 @@ class PairingStoreTests(unittest.TestCase):
         self.assertFalse(p.is_valid_token(None))
 
     def test_cookie_header_parsing(self):
-        p = Pairing(self.path)
+        p = Pairing()
         token = p.claim()
         self.assertTrue(p.authorize(f"other=1; {COOKIE_NAME}={token}; x=y"))
         self.assertFalse(p.authorize(f"{COOKIE_NAME}=nope"))
         self.assertFalse(p.authorize("garbage"))
         self.assertFalse(p.authorize(None))
 
-    def test_pairing_survives_restart_and_stores_only_a_hash(self):
-        token = Pairing(self.path).claim()
-        again = Pairing(self.path)
-        self.assertTrue(again.paired)
-        self.assertTrue(again.is_valid_token(token))
-        self.assertNotIn(token, Path(self.path).read_text())
+    def test_a_restart_starts_with_a_free_slot(self):
+        token = Pairing().claim()
+        again = Pairing()
+        self.assertFalse(again.paired)
+        self.assertFalse(again.is_valid_token(token))
+        self.assertTrue(again.claim())
 
     def test_unpair_frees_the_slot(self):
-        p = Pairing(self.path)
+        p = Pairing()
         old = p.claim()
         p.unpair()
         self.assertFalse(p.paired)
-        self.assertFalse(Pairing(self.path).paired)
         self.assertFalse(p.is_valid_token(old))
         self.assertTrue(p.claim())
 
-    def test_corrupt_file_means_not_paired(self):
-        Path(self.path).write_text("not a hash")
-        self.assertFalse(Pairing(self.path).paired)
+    def test_slot_frees_itself_after_the_owner_goes_quiet(self):
+        p = Pairing(idle_sec=30)
+        owner = p.claim(now=100.0)
+        self.assertIsNone(p.claim(now=129.0))  # still inside the window
+        self.assertTrue(p.is_valid_token(owner, now=129.0))
+        self.assertIsNone(p.claim(now=158.0))  # that request counted as activity
+        self.assertIsNone(p.claim(now=159.0))
+        newcomer = p.claim(now=200.0)  # more than 30 s of silence
+        self.assertTrue(newcomer)
+        self.assertFalse(p.is_valid_token(owner, now=200.0))  # old cookie no longer works
+        self.assertTrue(p.is_valid_token(newcomer, now=201.0))
+
+    def test_activity_keeps_the_slot(self):
+        p = Pairing(idle_sec=30)
+        owner = p.claim(now=0.0)
+        for t in range(10, 300, 10):
+            self.assertTrue(p.is_valid_token(owner, now=float(t)))
+        self.assertIsNone(p.claim(now=305.0))
 
     def test_repeated_denials_block_the_address_for_a_while(self):
-        p = Pairing(None)
+        p = Pairing()
         t = 1000.0
         for i in range(p.MAX_DENIED):
             p.record_denied("10.0.0.9", now=t + i * 0.01)
@@ -160,12 +167,8 @@ class PairingStoreTests(unittest.TestCase):
 
 class ViewerLockTests(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.path = str(Path(self.dir.name) / ".paired")
-        self.state, self.port = start_server(Pairing(self.path))
-
-    def tearDown(self):
-        self.dir.cleanup()
+        self.pairing = Pairing()
+        self.state, self.port = start_server(self.pairing)
 
     def test_first_phone_gets_the_page_and_a_cookie(self):
         owner = Client(self.port)
@@ -245,25 +248,39 @@ class ViewerLockTests(unittest.TestCase):
             self.assertEqual(owner.get(path)[0], 404, path)
         self.assertEqual(owner.get("/nope")[0], 404)
 
-    def test_pairing_survives_a_server_restart(self):
+    def test_a_server_restart_starts_with_a_free_slot(self):
         owner = Client(self.port)
         owner.get("/")
-        _state, port2 = start_server(Pairing(self.path))  # same file, new server
-        again = Client(port2)
-        again.cookie = owner.cookie
-        self.assertEqual(again.get("/api/state")[0], 200)
-        self.assertEqual(Client(port2).get("/")[0], 403)
-
-    def test_unpair_lets_a_new_phone_in_and_locks_out_the_old_one(self):
-        owner = Client(self.port)
-        owner.get("/")
-        Pairing(self.path).unpair()
-        # A running server reads its own copy; a restart is what picks up the cleared file.
-        _state, port2 = start_server(Pairing(self.path))
-        self.assertEqual(owner.__class__(port2).get("/")[0], 200)  # new phone pairs
+        _state, port2 = start_server(Pairing())  # new process, nothing remembered
+        newcomer = Client(port2)
+        self.assertEqual(newcomer.get("/")[0], 200)
         old = Client(port2)
         old.cookie = owner.cookie
         self.assertEqual(old.get("/api/state")[0], 403)
+
+    def test_a_new_phone_gets_in_after_the_owner_goes_quiet(self):
+        owner = Client(self.port)
+        owner.get("/")
+        stranger = Client(self.port)
+        self.assertEqual(stranger.get("/")[0], 403)
+        self.pairing._last_seen -= self.pairing.idle_sec + 1  # the owner has been silent too long
+        self.assertEqual(stranger.get("/")[0], 200)  # the stranger becomes the owner
+        self.assertEqual(stranger.get("/api/state")[0], 200)
+        self.assertEqual(owner.get("/api/state")[0], 403)  # old cookie is no longer valid
+
+    def test_the_owner_polling_keeps_the_slot(self):
+        owner = Client(self.port)
+        owner.get("/")
+        self.pairing._last_seen -= self.pairing.idle_sec - 5  # nearly expired
+        self.assertEqual(owner.get("/api/state")[0], 200)  # counts as activity
+        self.assertEqual(Client(self.port).get("/")[0], 403)
+
+    def test_the_same_phone_returns_after_the_slot_freed(self):
+        owner = Client(self.port)
+        owner.get("/")
+        self.pairing._last_seen -= self.pairing.idle_sec + 1
+        self.assertEqual(owner.get("/")[0], 200)  # claims again and gets a fresh cookie
+        self.assertEqual(owner.get("/api/state")[0], 200)
 
 
 class LockOffTests(unittest.TestCase):
@@ -290,8 +307,7 @@ class HttpsTests(unittest.TestCase):
         self.dir.cleanup()
 
     def test_page_works_over_tls_and_the_cookie_is_secure(self):
-        pairing = Pairing(str(Path(self.dir.name) / ".paired"))
-        _state, port = start_server(pairing, https=True)
+        _state, port = start_server(Pairing(), https=True)
         owner = Client(port, https=True)
         status, headers, body = owner.get("/")
         self.assertEqual(status, 200)
@@ -302,7 +318,7 @@ class HttpsTests(unittest.TestCase):
         self.assertEqual(Client(port, https=True).get("/api/state")[0], 403)
 
     def test_plain_http_to_the_tls_port_gets_nothing(self):
-        _state, port = start_server(Pairing(None), https=True)
+        _state, port = start_server(Pairing(), https=True)
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         with self.assertRaises(Exception):
             conn.request("GET", "/")

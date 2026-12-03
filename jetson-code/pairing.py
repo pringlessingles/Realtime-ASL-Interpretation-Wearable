@@ -1,14 +1,16 @@
-"""One paired phone at a time for the web viewer.
+"""One phone at a time for the web viewer.
 
-The first browser to open the page while nothing is paired becomes the owner and receives a random
-token in a cookie. Every other device is refused on every route (video, state, page). Only a hash of
-the token is stored, in a small file next to this module, so a restart of main.py keeps the pairing
-and a leaked file cannot be used to impersonate the phone.
+The first browser to open the page while nobody is connected becomes the owner and receives a random
+token in a cookie. Every other device is refused on every route (video, state, page) while the owner
+is active.
 
-To free the slot (for example the phone cleared its cookies):
+The lock is not tied to one device for good. It only lasts while the owner keeps talking to the
+server: the page asks for fresh data several times a second, and each request counts. When nothing
+has been heard from the owner for IDLE_SEC (phone disconnected, screen off, tab closed), the slot
+frees itself and the next device to open the page becomes the owner. The state lives in memory only,
+so restarting main.py also starts with a free slot.
 
-    python3 pairing.py --unpair        # or: python3 main.py --unpair
-    python3 pairing.py --status
+Only a hash of the token is kept in memory, and tokens are compared in constant time.
 """
 
 from __future__ import annotations
@@ -16,15 +18,13 @@ from __future__ import annotations
 from http.cookies import SimpleCookie
 import hashlib
 import hmac
-import os
 import secrets
-import sys
 import threading
 import time
 from typing import Dict, List, Optional
 
 COOKIE_NAME = "asl_token"
-DEFAULT_PAIRING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".paired")
+DEFAULT_IDLE_SEC = 30.0
 
 
 def _hash(token: str) -> str:
@@ -32,68 +32,43 @@ def _hash(token: str) -> str:
 
 
 class Pairing:
-    """Thread-safe single-owner token store with a simple per-address denial limiter."""
+    """Thread-safe single-owner token with an idle timeout and a per-address denial limiter."""
 
     # More than MAX_DENIED refused requests from one address inside WINDOW_SEC blocks it for BLOCK_SEC.
     MAX_DENIED = 30
     WINDOW_SEC = 60.0
     BLOCK_SEC = 60.0
 
-    def __init__(self, path: Optional[str] = DEFAULT_PAIRING_FILE) -> None:
-        self._path = path
+    def __init__(self, idle_sec: float = DEFAULT_IDLE_SEC) -> None:
+        self.idle_sec = max(1.0, float(idle_sec))
         self._lock = threading.Lock()
         self._hash: Optional[str] = None
+        self._last_seen = 0.0
         self._denied: Dict[str, List[float]] = {}
         self._blocked_until: Dict[str, float] = {}
-        self._load()
-
-    # ---- persistence -------------------------------------------------------------------------
-
-    def _load(self) -> None:
-        if not self._path:
-            return
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                value = f.read().strip()
-        except OSError:
-            return
-        if len(value) == 64 and all(c in "0123456789abcdef" for c in value):
-            self._hash = value
-
-    def _save(self) -> None:
-        if not self._path:
-            return
-        try:
-            if self._hash is None:
-                if os.path.exists(self._path):
-                    os.remove(self._path)
-                return
-            tmp = self._path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(self._hash)
-            try:
-                os.chmod(tmp, 0o600)
-            except OSError:
-                pass
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            print(f"[pairing] could not save pairing state: {exc!r}", file=sys.stderr)
 
     # ---- state -------------------------------------------------------------------------------
+
+    def _expire_locked(self, now: float) -> None:
+        if self._hash is not None and now - self._last_seen > self.idle_sec:
+            self._hash = None
 
     @property
     def paired(self) -> bool:
         with self._lock:
+            self._expire_locked(time.monotonic())
             return self._hash is not None
 
-    def claim(self) -> Optional[str]:
-        """Pair the caller if nothing is paired yet. Returns the new token, or None if already paired."""
+    def claim(self, now: Optional[float] = None) -> Optional[str]:
+        """Make the caller the owner if the slot is free. Returns the new token, or None if taken."""
+        now = time.monotonic() if now is None else now
         with self._lock:
+            self._expire_locked(now)
             if self._hash is not None:
                 return None
             token = secrets.token_urlsafe(32)  # 256 bits
             self._hash = _hash(token)
-            self._save()
+            self._last_seen = now
             return token
 
     def unpair(self) -> None:
@@ -101,19 +76,24 @@ class Pairing:
             self._hash = None
             self._denied.clear()
             self._blocked_until.clear()
-            self._save()
 
-    def is_valid_token(self, token: Optional[str]) -> bool:
+    def is_valid_token(self, token: Optional[str], now: Optional[float] = None) -> bool:
+        """True for the current owner's token. A valid request also counts as activity."""
         if not token:
             return False
+        now = time.monotonic() if now is None else now
         with self._lock:
+            self._expire_locked(now)
             stored = self._hash
-        if stored is None:
-            return False
-        return hmac.compare_digest(_hash(token), stored)
+            if stored is None:
+                return False
+            if not hmac.compare_digest(_hash(token), stored):
+                return False
+            self._last_seen = now
+            return True
 
-    def authorize(self, cookie_header: Optional[str]) -> bool:
-        """True when the Cookie header carries the paired token."""
+    def authorize(self, cookie_header: Optional[str], now: Optional[float] = None) -> bool:
+        """True when the Cookie header carries the owner's token."""
         if not cookie_header:
             return False
         try:
@@ -122,7 +102,7 @@ class Pairing:
         except Exception:
             return False
         morsel = jar.get(COOKIE_NAME)
-        return self.is_valid_token(morsel.value if morsel else None)
+        return self.is_valid_token(morsel.value if morsel else None, now)
 
     # ---- limiter -----------------------------------------------------------------------------
 
@@ -146,17 +126,3 @@ class Pairing:
             self._denied[addr] = times
             if len(times) > self.MAX_DENIED:
                 self._blocked_until[addr] = now + self.BLOCK_SEC
-
-
-def main(argv: List[str]) -> int:
-    pairing = Pairing(os.environ.get("PAIRING_FILE") or DEFAULT_PAIRING_FILE)
-    if "--unpair" in argv:
-        pairing.unpair()
-        print("Unpaired. The next phone to open the page becomes the owner.")
-        return 0
-    print("Paired." if pairing.paired else "Not paired: the next phone to open the page becomes the owner.")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
