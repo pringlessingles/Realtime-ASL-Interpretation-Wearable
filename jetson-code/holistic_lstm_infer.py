@@ -18,6 +18,20 @@ FEATURE_DIM = F.FEATURE_DIM
 # Classes whose name starts with this are "no sign" classes (the training notebook's `_idle`).
 IDLE_PREFIX = "_"
 
+def next_sample_deadline(deadline: float, now: float, interval: float) -> float:
+    """Advance the sampling schedule past now without replaying missed frames."""
+    slots = int((now - deadline) / interval) + 1
+    following = deadline + slots * interval
+    if following <= now:
+        following += interval
+    return following
+
+
+def configure_gpu_memory(tf) -> None:
+    """Leave unused GPU memory available for other processes, including Ollama."""
+    for gpu in tf.config.list_physical_devices("GPU"):
+        tf.config.experimental.set_memory_growth(gpu, True)
+
 
 def extract_keypoints(pose_result, hands_result) -> np.ndarray:
     """Raw 258-value keypoints from MediaPipe Pose and Hands results (see asl_features.py);

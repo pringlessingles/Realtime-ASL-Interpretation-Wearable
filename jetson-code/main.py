@@ -10,7 +10,10 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from holistic_lstm_infer import FEATURE_DIM, HolisticLSTMInfer, load_model_meta, validate_model
+from holistic_lstm_infer import (
+    FEATURE_DIM, HolisticLSTMInfer, load_model_meta, validate_model,
+    next_sample_deadline, configure_gpu_memory,
+)
 from tcp_ingest_server import PayloadFrame, TCPIngestServer
 
 
@@ -102,7 +105,8 @@ def model_settings(meta: dict) -> dict:
         "min_detection_confidence": float(mp_meta.get("min_detection_confidence", 0.5)),
         "min_tracking_confidence": float(mp_meta.get("min_tracking_confidence", 0.5)),
         "repeat_reset": env_int("REPEAT_RESET", int(meta.get("repeat_reset", 15))),
-        "strict_confidence": env_bool("STRICT_CONFIDENCE", True),
+        "strict_confidence": env_bool("STRICT_CONFIDENCE", False),
+        "sample_fps": float(meta.get("effective_fps", 15.0)),
         "frame_size": frame_size,
     }
 
@@ -438,6 +442,7 @@ def main() -> None:
 
     import tensorflow as tf
 
+    configure_gpu_memory(tf)
     model = tf.keras.models.load_model(model_path, compile=False)
     # Stop early with a clear message if the model was trained on a different feature set or word list.
     validate_model(model, settings["sequence_length"], settings["actions"])
@@ -481,7 +486,7 @@ def main() -> None:
         f"threshold={settings['threshold']} stable_n={settings['stable_n']} "
         f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']} "
         f"hands_complexity={settings['hands_complexity']} repeat_reset={settings['repeat_reset']}"
-        f" strict_confidence={settings['strict_confidence']}"
+        f" strict_confidence={settings['strict_confidence']} sample_fps={settings['sample_fps']}"
     )
     if payload_format == "jpeg":
         from decode_jpeg import JpegPayloadDecoder
@@ -657,7 +662,11 @@ def main() -> None:
 
     inference_stream_id = None
     last_frame_ts = None
-    max_frame_gap = env_float("INFER_MAX_GAP_SEC", 0.3)
+    max_frame_gap = env_float("INFER_MAX_GAP_SEC", 1.0)
+    if not np.isfinite(settings["sample_fps"]) or settings["sample_fps"] <= 0:
+        raise ValueError("The model's effective_fps must be finite and positive.")
+    sample_interval = 1.0 / settings["sample_fps"]
+    next_sample = time.monotonic()
     try:
         while True:
             try:
@@ -699,9 +708,13 @@ def main() -> None:
                 or (last_frame_ts is not None and work.decoded_ts - last_frame_ts > max_frame_gap)
             ):
                 infer.reset()
+                next_sample = work.decoded_ts
                 print("[infer] reset tracking and recognition history after stream change or frame gap")
             inference_stream_id = work.stream_id
             last_frame_ts = work.decoded_ts
+            if work.decoded_ts < next_sample:
+                continue
+            next_sample = next_sample_deadline(next_sample, work.decoded_ts, sample_interval)
             try:
                 prediction = infer.push_frame(work.rgb)
             except Exception as exc:

@@ -194,6 +194,15 @@ class ValidateModelTests(unittest.TestCase):
 
 
 class FrameSamplerTests(unittest.TestCase):
+    def test_gpu_memory_growth_enabled_before_model_use(self):
+        from unittest.mock import Mock
+        tf = Mock()
+        tf.config.list_physical_devices.return_value = ["gpu0", "gpu1"]
+        hli.configure_gpu_memory(tf)
+        tf.config.experimental.set_memory_growth.assert_any_call("gpu0", True)
+        tf.config.experimental.set_memory_growth.assert_any_call("gpu1", True)
+        self.assertEqual(tf.config.experimental.set_memory_growth.call_count, 2)
+
     def test_stride_two_keeps_every_other_frame(self):
         s = jetson_main.FrameSampler(2)
         self.assertEqual([s.keep() for _ in range(6)], [True, False, True, False, True, False])

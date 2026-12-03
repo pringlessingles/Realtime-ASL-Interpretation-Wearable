@@ -226,11 +226,26 @@ The default model is now `models/asl_36word_old/asl_36word_old.h5`. It recognize
 repeat reset 15, and Pose/Hands complexity 0 with detection/tracking confidence 0.5.
 The deployment acceptance threshold is tuned to 0.8 (the training export used 0.7).
 The browser also hides raw guesses below 80%; these guesses still precede stability filtering.
-Deployment defaults to `STRICT_CONFIDENCE=1`: all eight agreeing windows must
-meet the confidence threshold, and a currently detected hand is required.
+Deployment defaults to `STRICT_CONFIDENCE=0`, matching the laptop's original
+acceptance rule: eight agreeing winners and threshold confidence on the final window.
+Set `STRICT_CONFIDENCE=1` to require confidence on every window and a current hand.
 Tracking and recognition history reset when the stream changes or successive
-inferred source frames are more than `INFER_MAX_GAP_SEC=0.3` seconds apart.
+processed source frames are more than `INFER_MAX_GAP_SEC=1.0` seconds apart.
 Each reset needs a fresh 30-frame window before recognition resumes.
+Both `main.py` and `live_local.py` use the same deadline-based 15 FPS sampling helper,
+feature extractor, compiled model call, model metadata and acceptance implementation.
+The stream consumer samples decoded-frame timestamps; the webcam samples camera-read timestamps.
+Neither repeats frames to compensate for slow processing. Keep `FRAME_STRIDE=1`
+on the Jetson. The parallel Pose/Hands optimization uses the same solvers as the laptop.
+Both entry points enable TensorFlow GPU memory growth before loading the model.
+
+For the same 80% threshold on the PC, run `live_local.py` from this branch with its
+adjacent model and metadata. The earlier training/testing branch export uses 70%.
+Use a Python 3.10 or 3.11 environment with `requirements-local.txt`:
+
+```powershell
+python jetson-code/live_local.py --model jetson-code/models/asl_36word_old/asl_36word_old.h5
+```
 The deployed ESP32 supplies 15 FPS, so the application defaults to `FRAME_STRIDE=1`
 to match the model's effective 15 FPS. The metadata's stride 2 applies to its
 30 FPS training recordings. Keep the exported metadata unchanged beside the model.
