@@ -9,7 +9,7 @@
   var firstState = true;
 
   // Show only a word the model is fairly sure about; below this the headline stays "Ready".
-  var SHOW_MIN = 0.4;
+  var SHOW_MIN = 0.8;
 
   function pretty(word) { return word.replace(/_/g, " "); }
 

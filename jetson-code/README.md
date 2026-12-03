@@ -222,8 +222,10 @@ python3 -c "import av; print('av', av.__version__)"
 
 The default model is now `models/asl_36word_old/asl_36word_old.h5`. It recognizes
 36 signs plus idle, including CAN'T, EAT, NEED and PAIN. Its exported settings are
-30 frames, 640 x 360, confidence 0.7, stability 8, hand fraction 0.6,
+30 frames, 640 x 360, stability 8, hand fraction 0.6,
 repeat reset 15, and Pose/Hands complexity 0 with detection/tracking confidence 0.5.
+The deployment acceptance threshold is tuned to 0.8 (the training export used 0.7).
+The browser also hides raw guesses below 80%; these guesses still precede stability filtering.
 The deployed ESP32 supplies 15 FPS, so the application defaults to `FRAME_STRIDE=1`
 to match the model's effective 15 FPS. The metadata's stride 2 applies to its
 30 FPS training recordings. Keep the exported metadata unchanged beside the model.

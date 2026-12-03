@@ -101,6 +101,26 @@ def gloss_to_sentence(
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             text = json.load(response)["message"]["content"].strip()
+    except urllib.error.HTTPError as error:
+        # HTTPError is also a URLError. Read its response before the generic handler
+        # so model-loading failures and other server errors retain their explanation.
+        try:
+            detail = error.read(4096).decode("utf-8", errors="replace")
+            try:
+                detail = json.loads(detail).get("error", detail)
+            except (ValueError, AttributeError):
+                pass
+            detail = " ".join(str(detail).split())
+        except (OSError, ValueError):
+            detail = "(could not read error response)"
+        finally:
+            error.close()
+        print(
+            f"[gloss_to_sentence] Ollama HTTP {error.code} at {host}, model={model}: "
+            f"{detail or error.reason}; using plain words.",
+            file=sys.stderr,
+        )
+        return fallback
     except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as error:
         print(f"[gloss_to_sentence] Ollama unavailable ({error}); using plain words.", file=sys.stderr)
         return fallback

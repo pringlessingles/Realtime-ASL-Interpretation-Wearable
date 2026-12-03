@@ -27,6 +27,7 @@ class QueuePolicyTests(unittest.TestCase):
         self.assertTrue({"cant", "eat", "need", "pain"}.issubset(settings["actions"]))
         self.assertEqual(meta["frame_stride"], 2)
         self.assertEqual(settings["frame_stride"], 1)
+        self.assertEqual(settings["threshold"], 0.8)
         self.assertEqual(settings["sequence_length"], meta["window"])
         self.assertEqual(settings["model_complexity"], meta["mediapipe"]["pose_complexity"])
         self.assertEqual(settings["hands_complexity"], meta["mediapipe"]["hands_complexity"])
