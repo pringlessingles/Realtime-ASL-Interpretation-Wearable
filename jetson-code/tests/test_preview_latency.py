@@ -88,6 +88,12 @@ class PreviewFreshnessTests(unittest.TestCase):
         self.assertEqual(state.api_state()["glosses"], ["water"])
         self.assertEqual(state.api_state()["confidence"], 0.8)
 
+    def test_idle_winner_is_not_replaced_by_a_word_guess(self):
+        state = LatestState(actions=["water", "_idle"])
+        state.set_inference(np.array([0.15, 0.85]), None)
+        self.assertEqual(state.api_state()["top"], "")
+        self.assertEqual(state.api_state()["confidence"], 0.0)
+
     def test_disabled_overlay_does_not_reencode_matching_frame(self):
         state = LatestState(actions=[])
         frame = np.zeros((36, 64, 3), dtype=np.uint8)

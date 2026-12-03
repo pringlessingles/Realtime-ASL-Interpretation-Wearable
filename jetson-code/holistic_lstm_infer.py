@@ -101,6 +101,9 @@ class ParallelDetector:
         finally:
             self._pool.shutdown(wait=False)
 
+    def reset(self) -> None:
+        self.det.reset()
+
 
 def validate_model(model, sequence_length: int, actions: Sequence[str]) -> None:
     """Fail at startup, with a readable message, if the model does not fit this pipeline."""
@@ -206,6 +209,7 @@ class HolisticLSTMInfer:
         frame_size: Optional[Tuple[int, int]] = None,
         parallel: bool = True,
         predict_fn: Optional[Callable[[np.ndarray], object]] = None,
+        strict_confidence: bool = False,
     ) -> None:
         """
         model_complexity: MediaPipe Pose complexity (and Hands too unless hands_complexity is given).
@@ -222,6 +226,8 @@ class HolisticLSTMInfer:
             and resized to it before MediaPipe, exactly like the training clips.
         parallel: run MediaPipe Pose and Hands in two threads (same result, less wall time).
         predict_fn: optional fast callable x -> probabilities (e.g. a tf.function); default model(x).
+        strict_confidence: require a currently visible hand and threshold confidence on every
+            agreeing window, clearing the streak when either condition fails.
         """
         self.model = model
         self.predict_fn = predict_fn
@@ -233,6 +239,7 @@ class HolisticLSTMInfer:
         self.frame_size = tuple(int(v) for v in frame_size) if frame_size else None
         self.repeat_reset = int(repeat_reset)
         self.min_hand_frac = float(min_hand_frac)
+        self.strict_confidence = bool(strict_confidence)
 
         self._cv2 = None
         if self.infer_width > 0:
@@ -258,6 +265,17 @@ class HolisticLSTMInfer:
         self.last_probs: Optional[np.ndarray] = None
         self.last_keypoints: Optional[np.ndarray] = None
         self.timer = StageTimer()
+
+    def reset(self) -> None:
+        """Discard recognition and tracker history between streams or after a delivery gap."""
+        self._detector.reset()
+        self._sequence.clear()
+        self._hands.clear()
+        self._predictions.clear()
+        self._last_gloss = None
+        self._idle = 0
+        self.last_probs = None
+        self.last_keypoints = None
 
     def close(self) -> None:
         try:
@@ -327,7 +345,7 @@ class HolisticLSTMInfer:
 
         # Same rule as the training windows: not enough hand frames -> no prediction, and the
         # agreement streak starts over (so a word needs stable_n fresh windows with hands).
-        if not self._hands_ok():
+        if not self._hands_ok() or (getattr(self, "strict_confidence", False) and not self._hands[-1]):
             self._predictions = []
             self.last_probs = None
             self._note_idle()
@@ -337,6 +355,11 @@ class HolisticLSTMInfer:
         idx, conf, probs = self._predict(self._sequence)
         self.last_probs = probs
         self.timer.add("lstm", time.perf_counter() - t4)
+        # A confident endpoint must not validate preceding uncertain windows.
+        if getattr(self, "strict_confidence", False) and conf < self.threshold:
+            self._predictions.clear()
+            self._note_idle()
+            return None
         self._predictions.append(idx)
         self._predictions = self._predictions[-max(self.stable_n, 1) :]
 

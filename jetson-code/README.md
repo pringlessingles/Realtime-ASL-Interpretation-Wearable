@@ -226,6 +226,11 @@ The default model is now `models/asl_36word_old/asl_36word_old.h5`. It recognize
 repeat reset 15, and Pose/Hands complexity 0 with detection/tracking confidence 0.5.
 The deployment acceptance threshold is tuned to 0.8 (the training export used 0.7).
 The browser also hides raw guesses below 80%; these guesses still precede stability filtering.
+Deployment defaults to `STRICT_CONFIDENCE=1`: all eight agreeing windows must
+meet the confidence threshold, and a currently detected hand is required.
+Tracking and recognition history reset when the stream changes or successive
+inferred source frames are more than `INFER_MAX_GAP_SEC=0.3` seconds apart.
+Each reset needs a fresh 30-frame window before recognition resumes.
 The deployed ESP32 supplies 15 FPS, so the application defaults to `FRAME_STRIDE=1`
 to match the model's effective 15 FPS. The metadata's stride 2 applies to its
 30 FPS training recordings. Keep the exported metadata unchanged beside the model.

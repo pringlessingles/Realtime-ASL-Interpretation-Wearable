@@ -102,6 +102,7 @@ def model_settings(meta: dict) -> dict:
         "min_detection_confidence": float(mp_meta.get("min_detection_confidence", 0.5)),
         "min_tracking_confidence": float(mp_meta.get("min_tracking_confidence", 0.5)),
         "repeat_reset": env_int("REPEAT_RESET", int(meta.get("repeat_reset", 15))),
+        "strict_confidence": env_bool("STRICT_CONFIDENCE", True),
         "frame_size": frame_size,
     }
 
@@ -229,9 +230,9 @@ class LatestState:
         with self._lock:
             top, conf = "", 0.0
             if self.latest_probs is not None:
-                for name, p in zip(self.actions, self.latest_probs):
-                    if name != "_idle" and float(p) > conf:
-                        top, conf = name, float(p)
+                best = int(np.argmax(self.latest_probs))
+                if not self.actions[best].startswith("_"):
+                    top, conf = self.actions[best], float(self.latest_probs[best])
             return {
                 "glosses": list(self.latest_sentence),
                 "english": self.english,
@@ -468,6 +469,7 @@ def main() -> None:
         frame_size=settings["frame_size"],
         parallel=env_bool("PARALLEL_MEDIAPIPE", True),
         predict_fn=fast_predict,
+        strict_confidence=settings["strict_confidence"],
     )
     print(
         f"[main] model={model_path} settings from "
@@ -479,6 +481,7 @@ def main() -> None:
         f"threshold={settings['threshold']} stable_n={settings['stable_n']} "
         f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']} "
         f"hands_complexity={settings['hands_complexity']} repeat_reset={settings['repeat_reset']}"
+        f" strict_confidence={settings['strict_confidence']}"
     )
     if payload_format == "jpeg":
         from decode_jpeg import JpegPayloadDecoder
@@ -652,6 +655,9 @@ def main() -> None:
         f"payload_queue={payload_q.maxsize}, decoded_queue={decoded_q.maxsize}"
     )
 
+    inference_stream_id = None
+    last_frame_ts = None
+    max_frame_gap = env_float("INFER_MAX_GAP_SEC", 0.3)
     try:
         while True:
             try:
@@ -688,6 +694,14 @@ def main() -> None:
                 # The next press already started a new stream. Send the previous words first.
                 finish_stopped_stream()
 
+            if inference_stream_id is not None and (
+                work.stream_id != inference_stream_id
+                or (last_frame_ts is not None and work.decoded_ts - last_frame_ts > max_frame_gap)
+            ):
+                infer.reset()
+                print("[infer] reset tracking and recognition history after stream change or frame gap")
+            inference_stream_id = work.stream_id
+            last_frame_ts = work.decoded_ts
             try:
                 prediction = infer.push_frame(work.rgb)
             except Exception as exc:

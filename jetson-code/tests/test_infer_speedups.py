@@ -221,6 +221,9 @@ class FakeDetector:
         self.seen_shapes.append(img.shape)
         return features(hand=self.hands() if callable(self.hands) else self.hands)
 
+    def reset(self):
+        self.seen_shapes.clear()
+
 
 class PushFrameTests(unittest.TestCase):
     def build(self, **kwargs):
@@ -275,6 +278,38 @@ class PushFrameTests(unittest.TestCase):
         for _ in range(n):
             out.append(infer.push_frame(np.zeros((90, 160, 3), np.uint8)))
         return [o.gloss for o in out if o]
+
+    def test_strict_confidence_needs_a_full_confident_streak(self):
+        infer = self.build()
+        infer.strict_confidence = True
+        infer.threshold = 0.8
+        infer.model = lambda x, training=False: np.array([[0.2, 0.6, 0.2]], np.float32)
+        self.assertEqual(self.feed(infer, 5), [])
+        infer.model = lambda x, training=False: np.array([[0.05, 0.9, 0.05]], np.float32)
+        self.assertEqual(self.feed(infer, 1), [])
+        self.assertEqual(self.feed(infer, 1), ["thanks"])
+
+    def test_current_missing_hands_break_streak_even_with_good_history(self):
+        infer = self.build()
+        infer.strict_confidence = True
+        self.assertEqual(self.feed(infer, 3), [])
+        infer._detector.hands = False
+        self.assertEqual(self.feed(infer, 1), [])
+        infer._detector.hands = True
+        self.assertEqual(self.feed(infer, 1), [])
+        self.assertEqual(self.feed(infer, 1), ["thanks"])
+
+    def test_reset_discards_old_window_and_repeat_suppression(self):
+        infer = self.build()
+        self.assertEqual(self.feed(infer, 4), ["thanks"])
+        infer.reset()
+        self.assertEqual(infer._sequence, [])
+        self.assertEqual(infer._hands, [])
+        self.assertEqual(infer._predictions, [])
+        self.assertIsNone(infer.last_probs)
+        self.assertIsNone(infer.last_keypoints)
+        self.assertEqual(self.feed(infer, 3), [])
+        self.assertEqual(self.feed(infer, 1), ["thanks"])
 
     def test_same_word_suppressed_without_reset(self):
         infer = self.build(repeat_reset=0)
