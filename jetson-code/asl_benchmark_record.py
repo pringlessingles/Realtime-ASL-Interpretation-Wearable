@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import csv
+from dataclasses import dataclass
 import errno
 import math
 import os
 from pathlib import Path
 import random
+import shutil
 import sys
 import tempfile
 import time
@@ -17,14 +19,18 @@ from asl_benchmark_common import MANIFEST_COLUMNS, SHARED_SIGNS, check_video
 
 
 WINDOW_TITLE = "ASL benchmark recorder"
+RECORD_COLUMNS = (*MANIFEST_COLUMNS, "source_fps", "source_frame_count", "repeated_frames")
 
 
 class _StopRecording(Exception):
     pass
 
 
-class _CaptureTooSlow(Exception):
-    pass
+@dataclass(frozen=True)
+class CaptureStats:
+    source_fps: float
+    source_frame_count: int
+    repeated_frames: int
 
 
 def add_arguments(parser) -> None:
@@ -32,14 +38,14 @@ def add_arguments(parser) -> None:
     parser.add_argument("--signer", required=True, help="Anonymous signer ID, for example signer-01.")
     parser.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0).")
     parser.add_argument("--takes", type=int, default=3, help="Accepted takes per sign (default: 3).")
-    parser.add_argument("--fps", type=int, default=30, help="Target frames per second (default: 30).")
+    parser.add_argument("--fps", type=int, default=30, help="Output frames per second (default: 30).")
     parser.add_argument("--width", type=int, default=640, help="Clip width in pixels (default: 640).")
     parser.add_argument("--height", type=int, default=360, help="Clip height in pixels (default: 360).")
     parser.add_argument("--seconds", type=float, default=3, help="Clip length in seconds (default: 3).")
     parser.add_argument("--countdown", type=int, default=2, help="Seconds from Space to recording (default: 2).")
     parser.add_argument("--seed", type=int, help="Use a reproducible order of sign prompts.")
     parser.add_argument("--signs", nargs="+", choices=SHARED_SIGNS, default=SHARED_SIGNS,
-                        help="Signs to record (default: all nine shared signs).")
+                        help=f"Signs to record (default: all {len(SHARED_SIGNS)} shared signs).")
 
 
 def _validate_args(args) -> tuple[str, int]:
@@ -58,14 +64,24 @@ def _validate_args(args) -> tuple[str, int]:
     return signer, round(frames)
 
 
+def _read_manifest(manifest: Path) -> tuple[tuple[str, ...], list[dict]]:
+    with manifest.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        columns = tuple(reader.fieldnames or ())
+        if not set(MANIFEST_COLUMNS).issubset(columns) or len(set(columns)) != len(columns):
+            raise ValueError(f"{manifest} has an unexpected header.")
+        rows = list(reader)
+    if any(None in row or any(value is None for value in row.values()) for row in rows):
+        raise ValueError(f"{manifest} contains a malformed row.")
+    return columns, rows
+
+
 def _load_existing(manifest: Path, video_format: tuple[int, ...]) -> list[dict]:
     if not manifest.exists():
         return []
-    with manifest.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        if tuple(reader.fieldnames or ()) != MANIFEST_COLUMNS:
-            raise ValueError(f"{manifest} has an unexpected header. Use a new --output folder.")
-        rows = list(reader)
+    fields, rows = _read_manifest(manifest)
+    if fields not in (MANIFEST_COLUMNS, RECORD_COLUMNS):
+        raise ValueError(f"{manifest} has an unexpected header. Use a new --output folder.")
     columns = ("fps", "width", "height", "frame_count")
     for row in rows:
         try:
@@ -102,31 +118,95 @@ def _manifest_lock(manifest: Path):
         yield
 
 
+@contextmanager
+def _staged_manifest(manifest: Path, columns: tuple[str, ...], rows: list[dict]):
+    stream = tempfile.NamedTemporaryFile(mode="w", dir=manifest.parent, prefix=".manifest-", suffix=".csv",
+                                         encoding="utf-8", newline="", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            writer = csv.DictWriter(stream, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(rows)
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _save_clip(pending: Path, final: Path, manifest: Path, clip_id: str, word: str, signer: str,
-               video_format: tuple[int, ...]) -> None:
+               video_format: tuple[int, ...], stats: CaptureStats) -> None:
     with _manifest_lock(manifest):
         rows = _load_existing(manifest, video_format)
         if final.exists() or any(row["id"] == clip_id for row in rows):
             raise RuntimeError(f"Clip ID {clip_id} already exists. Restart with a new recording session.")
         row = dict(zip(("fps", "width", "height", "frame_count"), video_format))
-        row.update(id=clip_id, word=word, signer=signer, path=final.relative_to(manifest.parent).as_posix())
-        stream = tempfile.NamedTemporaryFile(mode="w", dir=manifest.parent, prefix=".manifest-", suffix=".csv",
-                                             encoding="utf-8", newline="", delete=False)
-        temporary_manifest = Path(stream.name)
-        try:
-            with stream:
-                writer = csv.DictWriter(stream, fieldnames=MANIFEST_COLUMNS)
-                writer.writeheader()
-                writer.writerows(rows)
-                writer.writerow(row)
+        row.update(id=clip_id, word=word, signer=signer, path=final.relative_to(manifest.parent).as_posix(),
+                   source_fps=f"{stats.source_fps:.3f}", source_frame_count=stats.source_frame_count,
+                   repeated_frames=stats.repeated_frames)
+        with _staged_manifest(manifest, RECORD_COLUMNS, [*rows, row]) as temporary:
             pending.replace(final)
             try:
-                temporary_manifest.replace(manifest)
+                temporary.replace(manifest)
             except OSError:
                 final.unlink(missing_ok=True)
                 raise
-        finally:
-            temporary_manifest.unlink(missing_ok=True)
+
+
+def discard(args) -> int:
+    manifest = args.manifest.resolve()
+    if not args.last and args.clip is None:
+        _, rows = _read_manifest(manifest)
+        if not rows:
+            print("There are no saved clips in this manifest.")
+        for row in rows:
+            print(f"{row['id']}  {row['word'].replace('_', ' ')}  {row['signer']}  {row['path']}")
+        return 0
+
+    if not manifest.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest}")
+    with _manifest_lock(manifest):
+        columns, rows = _read_manifest(manifest)
+        if not rows:
+            raise ValueError("There are no saved clips in this manifest.")
+        clip_id = rows[-1]["id"] if args.last else args.clip
+        matches = [row for row in rows if row["id"] == clip_id]
+        if len(matches) != 1:
+            raise ValueError(f"Expected exactly one saved clip with ID {clip_id!r}.")
+        row = matches[0]
+        relative = Path(row["path"])
+        original = manifest.parent / relative
+        source = original.resolve()
+        if (relative.is_absolute() or not source.is_relative_to(manifest.parent)
+                or original.is_symlink() or source.suffix.lower() != ".mp4" or not source.is_file()):
+            raise ValueError(f"Clip {clip_id!r} must point to a saved MP4 within the recording folder.")
+        remaining = [other for other in rows if other is not row]
+        if any((manifest.parent / other["path"]).resolve() == source for other in remaining):
+            raise ValueError(f"Another manifest row points to the same MP4 as {clip_id!r}.")
+        archive_root = (manifest.parent / "discarded").resolve()
+        if not archive_root.is_relative_to(manifest.parent):
+            raise ValueError("The discard folder must be within the recording folder.")
+        archive_root.mkdir(exist_ok=True)
+        archive = Path(tempfile.mkdtemp(dir=archive_root, prefix="clip-"))
+        saved_video = archive / source.name
+        saved_row = archive / "manifest-row.csv"
+        try:
+            # Keep the source available until the archive and replacement manifest are ready.
+            shutil.copy2(source, saved_video)
+            with _staged_manifest(saved_row, columns, [row]) as temporary_row:
+                temporary_row.replace(saved_row)
+            with _staged_manifest(manifest, columns, remaining) as temporary:
+                temporary.replace(manifest)
+        except OSError:
+            saved_video.unlink(missing_ok=True)
+            saved_row.unlink(missing_ok=True)
+            archive.rmdir()
+            raise
+        try:
+            source.unlink()
+        except OSError as exc:
+            print(f"Archived and excluded the clip. The original copy is still at {source}: {exc}", file=sys.stderr)
+    print(f"Discarded {clip_id} ({row['word'].replace('_', ' ')}). Recovery copy: {saved_video}")
+    return 0
 
 
 def _read_frame(camera):
@@ -164,11 +244,10 @@ def _show(cv2, frame, lines: tuple[str, ...], delay: int = 1) -> int:
     return key
 
 
-def _ready(cv2, camera, prepare_frame, size: tuple[int, int], prompt: str, countdown: int,
-           message: str) -> None:
+def _ready(cv2, camera, prepare_frame, size: tuple[int, int], prompt: str, countdown: int) -> None:
     while True:
         frame = prepare_frame(_read_frame(camera), size)
-        if _show(cv2, frame, (prompt, "Space: start   Q / Esc: finish", message)) == ord(" "):
+        if _show(cv2, frame, (prompt, "Space: start   Q / Esc: finish", "Keep your head and both hands in frame.")) == ord(" "):
             break
     deadline = time.monotonic() + countdown
     while time.monotonic() < deadline:
@@ -180,35 +259,41 @@ def _ready(cv2, camera, prepare_frame, size: tuple[int, int], prompt: str, count
 
 
 def _record_clip(cv2, camera, prepare_frame, path: Path, prompt: str, fps: int,
-                 size: tuple[int, int], frame_count: int) -> None:
+                 size: tuple[int, int], frame_count: int) -> CaptureStats:
+    """Resample timestamped camera reads onto the fixed output timeline."""
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), size)
     try:
         if not writer.isOpened():
             raise RuntimeError("OpenCV could not create an MP4 file. Check write access and install requirements-local.txt.")
-        interval = 1 / fps
-        written = 0
-        started = None
-        last = None
+        frame = _read_frame(camera)
+        started = time.monotonic()
+        previous = prepare_frame(frame, size)
+        writer.write(previous)
+        _show(cv2, previous, (prompt, f"RECORDING 1/{frame_count}", "Sign once, then return to neutral."))
+        written = source_count = 1
+        previous_at = 0.0
+        next_preview = 1 / 15
+        last_used = repeated = 0
         while written < frame_count:
             frame = _read_frame(camera)
-            captured = time.monotonic()
-            if started is None:
-                started = captured
-            due = started + written * interval
-            frame = prepare_frame(frame, size)
-            # Allow small timing jitter. Each scheduled slot uses a fresh camera read;
-            # stale frames are never inserted to bring a slow capture up to the requested FPS.
-            if captured >= due - interval / 2:
-                late = captured - due > 2 * interval
-                gap = last is not None and captured - last > 3 * interval
-                if late or gap:
-                    raise _CaptureTooSlow(f"The camera missed the {fps} FPS target. Retry, improve lighting, or choose a lower --fps.")
-                writer.write(frame)
+            captured_at = time.monotonic() - started
+            current = prepare_frame(frame, size)
+            midpoint = (previous_at + captured_at) / 2
+            # Assign each output slot to the closer of the two neighboring reads.
+            # Wait for a real read at or beyond the final slot, even at low FPS.
+            while written < frame_count and written / fps <= captured_at:
+                use_previous = written / fps <= midpoint
+                used = source_count - 1 if use_previous else source_count
+                writer.write(previous if use_previous else current)
+                repeated += used == last_used
+                last_used = used
                 written += 1
-                last = captured
-            _show(cv2, frame, (prompt, f"RECORDING {written}/{frame_count}", "Sign once, then return to neutral."))
-        if last - started > (frame_count - 1) * interval / 0.90:
-            raise _CaptureTooSlow(f"The camera could not sustain {fps} FPS. Retry or choose a lower --fps.")
+            source_count += 1
+            previous, previous_at = current, captured_at
+            if captured_at >= next_preview:
+                _show(cv2, current, (prompt, f"RECORDING {written}/{frame_count}", "Sign once, then return to neutral."))
+                next_preview = captured_at + 1 / 15
+        return CaptureStats((source_count - 1) / previous_at, source_count, repeated)
     finally:
         writer.release()
 
@@ -265,29 +350,24 @@ def run(args) -> int:
             raise RuntimeError("OpenCV could not open the preview. Use a desktop session and install requirements-local.txt.") from exc
         window_opened = True
         cv2.resizeWindow(WINDOW_TITLE, 800, 450)
-        print(f"Recording {len(prompts)} clips at {size[0]}x{size[1]}, {args.fps} FPS, {frame_count} frames each.")
+        print(f"Saving {len(prompts)} clips at {size[0]}x{size[1]}, {args.fps} FPS, {frame_count} frames each.")
         print("In the preview, press Space to start. After replay, Enter or Space saves and R retries.", flush=True)
         with tempfile.TemporaryDirectory(prefix=".capture-", dir=output) as scratch:
             pending = Path(scratch) / "pending.mp4"
             for index, word in enumerate(prompts, start=1):
                 prompt = f"{index}/{len(prompts)}   {word.replace('_', ' ').upper()}"
-                message = "Keep your head and both hands in frame."
                 while True:
-                    _ready(cv2, camera, prepare_frame, size, prompt, args.countdown, message)
-                    try:
-                        _record_clip(cv2, camera, prepare_frame, pending, prompt, args.fps, size, frame_count)
-                    except _CaptureTooSlow as exc:
-                        print(f"Take discarded. {exc}", file=sys.stderr, flush=True)
-                        pending.unlink(missing_ok=True)
-                        message = "Camera too slow. Try again or restart with a lower FPS."
-                        continue
+                    _ready(cv2, camera, prepare_frame, size, prompt, args.countdown)
+                    stats = _record_clip(cv2, camera, prepare_frame, pending, prompt, args.fps, size, frame_count)
                     check_video(pending, args.fps, *size, frame_count)
+                    print(f"Take ready at {args.fps} FPS. Webcam delivered {stats.source_fps:.1f} FPS "
+                          f"with {stats.repeated_frames}/{frame_count} repeated output frames.", flush=True)
                     if _review(cv2, pending, prompt, args.fps):
                         break
                     pending.unlink(missing_ok=True)
                 clip_id = f"{session_id}-{index:03d}"
                 final = clip_dir / f"{clip_id}.mp4"
-                _save_clip(pending, final, manifest, clip_id, word, signer, video_format)
+                _save_clip(pending, final, manifest, clip_id, word, signer, video_format, stats)
                 kept += 1
                 print(f"Saved {word.replace('_', ' ')} as {final.name}", flush=True)
     except (_StopRecording, KeyboardInterrupt):
@@ -296,5 +376,7 @@ def run(args) -> int:
         camera.release()
         if window_opened:
             cv2.destroyAllWindows()
-    print(f"Saved {kept}/{len(prompts)} clips in this session. Manifest: {manifest}")
+    print(f"Saved {kept}/{len(prompts)} clips in this session.")
+    if manifest.is_file():
+        print(f"Manifest: {manifest}")
     return 0

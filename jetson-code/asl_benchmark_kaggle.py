@@ -8,6 +8,8 @@ from pathlib import Path
 
 LABEL_COUNT = 250
 HAND_SLICES = (slice(468, 489), slice(522, 543))
+# Use the recorder's sign names for the corresponding PopSign labels.
+KAGGLE_SIGN_ALIASES = {"food": "eat", "haveto": "need", "potty": "bathroom", "thankyou": "thank_you"}
 
 
 def _read_labels(path: Path) -> tuple[str, ...]:
@@ -23,7 +25,7 @@ def _read_labels(path: Path) -> tuple[str, ...]:
     labels = [""] * LABEL_COUNT
     for label, index in label_map.items():
         label = label.strip().lower()
-        labels[index] = "thank_you" if label == "thankyou" else label
+        labels[index] = KAGGLE_SIGN_ALIASES.get(label, label)
     if "" in labels or len(set(labels)) != LABEL_COUNT:
         raise ValueError(f"{path} contains empty or duplicate normalized sign labels.")
     return tuple(labels)

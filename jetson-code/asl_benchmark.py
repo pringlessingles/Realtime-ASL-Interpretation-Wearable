@@ -13,7 +13,7 @@ import sys
 from asl_benchmark_common import MANIFEST_COLUMNS, SHARED_SIGNS, check_video
 
 
-DEFAULT_NARM_MODEL = Path(__file__).resolve().parent / "models/asl_32word_test3/asl_32word_test3.h5"
+DEFAULT_NARM_MODEL = Path(__file__).resolve().parent / "models/asl_36word_new/asl_36word_new.h5"
 
 
 @dataclass(frozen=True)
@@ -165,11 +165,18 @@ def main() -> int:
     recorder.add_arguments(record_parser)
     record_parser.set_defaults(run=recorder.run)
 
+    discarding = commands.add_parser("discard", help="Archive a saved clip and exclude it from scoring")
+    discarding.add_argument("--manifest", type=Path, required=True, help="Recording manifest.csv.")
+    selector = discarding.add_mutually_exclusive_group()
+    selector.add_argument("--clip", help="Saved clip ID. Omit selectors to list clip IDs.")
+    selector.add_argument("--last", action="store_true", help="Discard the last saved clip in this manifest.")
+    discarding.set_defaults(run=recorder.discard)
+
     scoring = commands.add_parser("score", help="Compare both models on the same recorded clips")
     scoring.add_argument("--manifest", action="append", type=Path, required=True,
                          help="Recording manifest.csv. Repeat for additional signer folders.")
     scoring.add_argument("--narm-model", type=Path, default=DEFAULT_NARM_MODEL,
-                         help="NARM .h5 checkpoint with adjacent model_meta.json (default: test3).")
+                         help=f"NARM .h5 checkpoint with adjacent model_meta.json (default: {DEFAULT_NARM_MODEL.stem}).")
     scoring.add_argument("--kaggle-model", type=Path, required=True, help="Published Kaggle model.tflite.")
     scoring.add_argument("--kaggle-labels", type=Path, required=True, help="Kaggle sign-to-index JSON.")
     scoring.add_argument("--report", type=Path, help="Write per-clip results to a new JSON file.")

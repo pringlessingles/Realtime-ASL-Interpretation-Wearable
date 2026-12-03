@@ -5,7 +5,9 @@ import math
 from pathlib import Path
 
 
-SHARED_SIGNS = ("arm", "head", "hot", "no", "sick", "thank_you", "wait", "water", "yes")
+SHARED_SIGNS = (
+    "arm", "bathroom", "eat", "head", "hot", "need", "no", "sick", "thank_you", "wait", "water", "yes",
+)
 MANIFEST_COLUMNS = ("id", "word", "signer", "path", "fps", "width", "height", "frame_count")
 
 

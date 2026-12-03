@@ -96,7 +96,13 @@ class NarmModel:
                                 else meta["capture_fps"] / meta["frame_stride"])
         if self.window <= 0 or not math.isfinite(self.sample_fps) or self.sample_fps <= 0:
             raise ValueError("NARM model window and sampling rate must be positive")
-        self.complexity = int(meta["model_complexity"])
+        mp_meta = meta.get("mediapipe") or {}
+        self.detector_settings = dict(
+            model_complexity=int(mp_meta.get("pose_complexity", meta.get("model_complexity", 0))),
+            hands_complexity=mp_meta.get("hands_complexity"),
+            min_detection_confidence=float(mp_meta.get("min_detection_confidence", 0.5)),
+            min_tracking_confidence=float(mp_meta.get("min_tracking_confidence", 0.5)),
+        )
 
         import tensorflow as tf
 
@@ -111,7 +117,7 @@ class NarmModel:
             if not capture.isOpened() or not math.isfinite(fps) or fps <= 0:
                 raise ValueError(f"Cannot read the clip or its frame rate: {video_path}")
             frame_index = ticks = 0
-            with features.Detector(model_complexity=self.complexity) as detector:
+            with features.Detector(**self.detector_settings) as detector:
                 while True:
                     ok, frame = capture.read()
                     if not ok:
