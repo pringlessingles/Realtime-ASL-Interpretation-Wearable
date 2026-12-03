@@ -199,6 +199,7 @@ class HolisticLSTMInfer:
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
         model_complexity: int = 0,
+        hands_complexity: Optional[int] = None,
         infer_width: int = 0,
         repeat_reset: int = 0,
         min_hand_frac: float = 0.0,
@@ -207,8 +208,10 @@ class HolisticLSTMInfer:
         predict_fn: Optional[Callable[[np.ndarray], object]] = None,
     ) -> None:
         """
-        model_complexity: MediaPipe Pose/Hands complexity. The training notebook uses 0, so keep
-            0 unless the model was retrained with another value.
+        model_complexity: MediaPipe Pose complexity (and Hands too unless hands_complexity is given).
+        hands_complexity: MediaPipe Hands complexity (0 or 1); None = same as model_complexity.
+            Use exactly the MediaPipe settings the model was trained with (model_meta.json
+            "mediapipe"); a model trained on one setting reads differently on another.
         infer_width: shrink frames to this width before MediaPipe (0 = keep full size). Only used
             when frame_size is not given.
         repeat_reset: after this many non-confident inferences, forget the last gloss so
@@ -241,6 +244,7 @@ class HolisticLSTMInfer:
             model_complexity=int(model_complexity),
             min_detection_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence,
+            hands_complexity=None if hands_complexity is None else int(hands_complexity),
         )
         if parallel:
             self._detector = ParallelDetector(self._detector)

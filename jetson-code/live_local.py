@@ -45,6 +45,7 @@ def main() -> int:
     actions = list(meta["actions"])
     window = int(meta["window"])
     frame_size = tuple(int(v) for v in meta["frame_size"])
+    mp_meta = meta.get("mediapipe") or {}   # the MediaPipe settings the model was trained with
     sample_fps = float(meta.get("effective_fps", meta["capture_fps"] / meta["frame_stride"]))
     if sample_fps <= 0:
         raise ValueError("The model's effective_fps must be positive.")
@@ -78,7 +79,10 @@ def main() -> int:
         infer = HolisticLSTMInfer(
             model=model, actions=actions, sequence_length=window,
             threshold=float(meta["threshold"]), stable_n=int(meta["stable_n"]),
-            model_complexity=int(meta["model_complexity"]),
+            model_complexity=int(mp_meta.get("pose_complexity", meta["model_complexity"])),
+            hands_complexity=mp_meta.get("hands_complexity"),
+            min_detection_confidence=float(mp_meta.get("min_detection_confidence", 0.5)),
+            min_tracking_confidence=float(mp_meta.get("min_tracking_confidence", 0.5)),
             repeat_reset=int(meta["repeat_reset"]), min_hand_frac=float(meta["min_hand_frac"]),
             frame_size=frame_size, predict_fn=predict,
         )

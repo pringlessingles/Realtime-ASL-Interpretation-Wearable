@@ -83,14 +83,31 @@ def model_settings(meta: dict) -> dict:
         frame_size = (int(meta["frame_size"][0]), int(meta["frame_size"][1]))
     else:
         frame_size = None
+    # MediaPipe settings the model was trained with (model_meta.json "mediapipe"). Older models only
+    # have "model_complexity"; they get the original setup (same complexity, 0.5 / 0.5).
+    mp_meta = meta.get("mediapipe") or {}
+    pose_complexity = int(mp_meta.get("pose_complexity", meta.get("model_complexity", 0)))
+    hands_meta = mp_meta.get("hands_complexity")
+    hands_complexity = os.environ.get("HANDS_COMPLEXITY")
+    hands_complexity = (
+        int(hands_complexity) if hands_complexity else (None if hands_meta is None else int(hands_meta))
+    )
     return {
         "actions": actions,
+        "pose_complexity": env_int("MODEL_COMPLEXITY", pose_complexity),
+        "hands_complexity": hands_complexity,
+        "min_detection_confidence": env_float(
+            "MP_MIN_DETECTION", float(mp_meta.get("min_detection_confidence", 0.5))
+        ),
+        "min_tracking_confidence": env_float(
+            "MP_MIN_TRACKING", float(mp_meta.get("min_tracking_confidence", 0.5))
+        ),
         "sequence_length": env_int("SEQUENCE_LENGTH", int(meta.get("window", 30))),
         "stable_n": env_int("STABLE_N", int(meta.get("stable_n", 10))),
         "threshold": env_float("THRESHOLD", float(meta.get("threshold", 0.5))),
         "min_hand_frac": env_float("MIN_HAND_FRAC", float(meta.get("min_hand_frac", 0.6))),
         "frame_stride": env_int("FRAME_STRIDE", int(meta.get("frame_stride", 2))),
-        "model_complexity": env_int("MODEL_COMPLEXITY", int(meta.get("model_complexity", 0))),
+        "model_complexity": env_int("MODEL_COMPLEXITY", pose_complexity),
         "frame_size": frame_size,
     }
 
@@ -429,7 +446,10 @@ def main() -> None:
         sequence_length=settings["sequence_length"],
         threshold=settings["threshold"],
         stable_n=settings["stable_n"],
-        model_complexity=settings["model_complexity"],
+        model_complexity=settings["pose_complexity"],
+        hands_complexity=settings["hands_complexity"],
+        min_detection_confidence=settings["min_detection_confidence"],
+        min_tracking_confidence=settings["min_tracking_confidence"],
         infer_width=env_int("INFER_WIDTH", 640),
         repeat_reset=env_int("REPEAT_RESET", 15),
         min_hand_frac=settings["min_hand_frac"],
@@ -445,7 +465,12 @@ def main() -> None:
         f"[main] actions={','.join(settings['actions'])} window={settings['sequence_length']} "
         f"frame_stride={settings['frame_stride']} frame_size={settings['frame_size']} "
         f"threshold={settings['threshold']} stable_n={settings['stable_n']} "
-        f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']}"
+        f"min_hand_frac={settings['min_hand_frac']}"
+    )
+    print(
+        f"[main] mediapipe pose_complexity={settings['pose_complexity']} "
+        f"hands_complexity={settings['hands_complexity'] if settings['hands_complexity'] is not None else 'same as pose'} "
+        f"min_detection={settings['min_detection_confidence']} min_tracking={settings['min_tracking_confidence']}"
     )
     if payload_format == "jpeg":
         from decode_jpeg import JpegPayloadDecoder

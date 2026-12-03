@@ -178,10 +178,19 @@ class Detector:
         model_complexity: int = 0,
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
+        hands_complexity: Optional[int] = None,
     ) -> None:
+        """model_complexity: Pose complexity (0, 1 or 2). Also the Hands complexity unless
+        hands_complexity is given, so Detector(0) is the original setup.
+
+        hands_complexity: Hands complexity (0 or 1). Hands carry the sign, Pose only supplies the
+        shoulders for the body frame, so raising just this one costs less than raising both.
+        """
         import mediapipe as mp  # imported here so this file can be inspected without MediaPipe
 
-        self._init_args = (model_complexity, min_detection_confidence, min_tracking_confidence)
+        if hands_complexity is None:
+            hands_complexity = model_complexity
+        self._init_args = (model_complexity, min_detection_confidence, min_tracking_confidence, hands_complexity)
         self._pose = mp.solutions.pose.Pose(
             static_image_mode=False,
             model_complexity=model_complexity,
@@ -192,7 +201,7 @@ class Detector:
         self._hands = mp.solutions.hands.Hands(
             static_image_mode=False,
             max_num_hands=2,
-            model_complexity=model_complexity,
+            model_complexity=min(int(hands_complexity), 1),  # MediaPipe Hands only has 0 and 1
             min_detection_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence,
         )
