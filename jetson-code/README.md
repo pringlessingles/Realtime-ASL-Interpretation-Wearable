@@ -54,17 +54,31 @@ after installing Python 3.11 (the first command assumes the standard per-user in
 .\.venv\Scripts\python.exe jetson-code/live_local.py
 ```
 
-The default is `asl_32word_test1`. Press **Q** or **Esc** in the preview to quit. To test the second model:
+The webcam tester defaults to `asl_32word_test3`: 32 signs plus `_idle`, a `30 x 258` input,
+33 outputs, and 15 fps sampling. Press **Q** or **Esc** in the preview to quit.
+To compare older models, select one explicitly:
 
 ```powershell
+.\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_32word_test1/asl_32word_test1.h5
 .\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_32word_test2/asl_32word_test2.h5
 ```
 
 Add `--camera 1` if the default webcam does not open. The tester uses the exported metadata,
 feature normalizer, hand gate and stability rules from the Jetson inference code. It samples
-unmirrored webcam frames at the model's effective frame rate and displays the current candidate,
-last accepted sign and measured sampling rate. Keep the upper body and both hands visible;
-allow about two seconds to fill the initial window, and return to a neutral pose between signs.
+unmirrored webcam frames at the model's effective frame rate and displays raw body and hand
+landmarks, the current candidate and top three probabilities, the last accepted sign, and the
+measured sampling rate. Keep the upper body and both hands visible. At 15 fps, the initial
+window fills in about two seconds; eight agreeing windows make the first accepted sign
+possible after about 2.5 seconds. Return to a neutral pose for 2 to 3 seconds between attempts.
+For test3, try **yes, no, help, water, and doctor** five times each, then rest for 15 seconds
+and note any unwanted accepted signs. For comparisons, use shared signs such as yes, no,
+and help in the same order; test1 and test2 do not support water or doctor.
+
+Test3 supports: allergy, arm, back, bathroom, breathe, chest, cold, cough, dizzy, doctor,
+dont_understand, family, fever, head, help, hot, left, leg, medicine, no, right, sick, stomach,
+strong, thank_you, throat, vomit, wait, want, water, worse, and yes. `_idle` means resting
+or between signs and produces no accepted word. Each model's `model_meta.json` lists its signs.
+
 `--check` only verifies model loading and a synthetic inference, without opening the camera;
 it does not measure recognition accuracy. Laptop timing is separate from Jetson timing.
 

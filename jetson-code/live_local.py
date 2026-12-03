@@ -3,7 +3,10 @@ r"""Test an exported ASL model with a local webcam (Python 3.10 or 3.11).
 Examples from the repository root:
     .\.venv\Scripts\python.exe jetson-code/live_local.py --check
     .\.venv\Scripts\python.exe jetson-code/live_local.py
-    .\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_32word_test2/asl_32word_test2.h5
+    .\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_32word_test1/asl_32word_test1.h5
+
+Defaults to test3 and its exported recognition settings. The preview shows
+tracked landmarks, the top three guesses, and the last accepted sign.
 """
 from __future__ import annotations
 
@@ -13,16 +16,63 @@ import sys
 import time
 
 
+DEFAULT_MODEL_PATH = Path(__file__).resolve().parent / "models/asl_32word_test3/asl_32word_test3.h5"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--model", type=Path,
-        default=Path(__file__).resolve().parent / "models/asl_32word_test1/asl_32word_test1.h5",
-        help="Exported .h5 file; model_meta.json must be in the same folder (default: test1).",
+        default=DEFAULT_MODEL_PATH,
+        help="Exported .h5 file; model_meta.json must be in the same folder (default: test3).",
     )
     parser.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0; try 1 for another camera).")
     parser.add_argument("--check", action="store_true", help="Load and validate the model without opening the camera.")
     return parser.parse_args()
+
+
+def next_sample_deadline(deadline: float, now: float, interval: float) -> float:
+    """Advance a due deadline without drift; skip missed slots, never replay a frame."""
+    slots = int((now - deadline) / interval) + 1
+    following = deadline + slots * interval
+    # Division can round down at an exact slot boundary.
+    if following <= now:
+        following += interval
+    return following
+
+
+def draw_landmarks(bgr, keypoints) -> None:
+    """Overlay the raw landmarks used for this prediction, before normalization."""
+    if keypoints is None:
+        return
+    import cv2
+    import mediapipe as mp
+    import numpy as np
+
+    import asl_features as F
+
+    height, width = bgr.shape[:2]
+    parts = (
+        (keypoints[F.POSE_SLICE].reshape(F.POSE_COUNT, 4), mp.solutions.pose.POSE_CONNECTIONS, (100, 220, 100)),
+        (keypoints[F.HAND_A_SLICE].reshape(F.HAND_COUNT, 3), mp.solutions.hands.HAND_CONNECTIONS, (0, 200, 255)),
+        (keypoints[F.HAND_B_SLICE].reshape(F.HAND_COUNT, 3), mp.solutions.hands.HAND_CONNECTIONS, (255, 180, 80)),
+    )
+    for points, connections, color in parts:
+        if not np.any(points):
+            continue
+        visible = np.isfinite(points[:, :2]).all(axis=1)
+        visible &= (points[:, 0] >= 0) & (points[:, 0] < 1) & (points[:, 1] >= 0) & (points[:, 1] < 1)
+        if points.shape[1] == 4:
+            visible &= points[:, 3] >= F.POSE_VISIBILITY_MIN
+        pixels = {
+            i: (int(point[0] * width), int(point[1] * height))
+            for i, point in enumerate(points) if visible[i]
+        }
+        for start, end in connections:
+            if start in pixels and end in pixels:
+                cv2.line(bgr, pixels[start], pixels[end], color, 1, cv2.LINE_AA)
+        for point in pixels.values():
+            cv2.circle(bgr, point, 2, color, -1, cv2.LINE_AA)
 
 
 def main() -> int:
@@ -46,9 +96,11 @@ def main() -> int:
     window = int(meta["window"])
     frame_size = tuple(int(v) for v in meta["frame_size"])
     mp_meta = meta.get("mediapipe") or {}   # the MediaPipe settings the model was trained with
-    sample_fps = float(meta.get("effective_fps", meta["capture_fps"] / meta["frame_stride"]))
-    if sample_fps <= 0:
-        raise ValueError("The model's effective_fps must be positive.")
+    sample_fps = float(
+        meta["effective_fps"] if "effective_fps" in meta else meta["capture_fps"] / meta["frame_stride"]
+    )
+    if not np.isfinite(sample_fps) or sample_fps <= 0:
+        raise ValueError("The model's effective_fps must be finite and positive.")
     model = tf.keras.models.load_model(str(model_path), compile=False)
     validate_model(model, window, actions)
 
@@ -59,18 +111,23 @@ def main() -> int:
     # Warm the graph and check the export before touching the camera. This checks
     # compatibility only; zeros are not an accuracy or sign-recognition test.
     probs = np.asarray(predict(np.zeros((1, window, FEATURE_DIM), dtype=np.float32)))
-    if probs.shape != (1, len(actions)) or not np.isfinite(probs).all():
+    if (probs.shape != (1, len(actions)) or not np.isfinite(probs).all()
+            or (probs < 0).any() or (probs > 1).any()
+            or not np.allclose(probs.sum(axis=1), 1.0, atol=1e-4)):
         raise RuntimeError(f"Invalid model output: {probs.shape}")
     print(f"Loaded {model_path}", flush=True)
     print(f"Input: {window} x {FEATURE_DIM}; outputs: {len(actions)}; sampling: {sample_fps:g} fps", flush=True)
+    print(f"Signs: {', '.join(action for action in actions if not action.startswith('_'))}", flush=True)
+    print(f"Acceptance: confidence >= {float(meta['threshold']):.0%}, {int(meta['stable_n'])} agreeing windows; _idle is suppressed.", flush=True)
     if args.check:
         print("Model load and inference check passed. Camera was not opened.")
         return 0
 
-    cap = cv2.VideoCapture(args.camera)
+    cap = None
     infer = None
     title = f"ASL laptop test - {model_path.stem}"
     try:
+        cap = cv2.VideoCapture(args.camera)
         if not cap.isOpened():
             raise RuntimeError("Cannot open webcam. Close other camera apps, check camera permissions, or try --camera 1.")
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -88,8 +145,10 @@ def main() -> int:
         )
         print("Keep your upper body and both hands visible. Press Q or Esc to quit.", flush=True)
         print("Frames are unmirrored, matching training. Predictions stay on this device.", flush=True)
-        next_sample = 0.0
+        sample_interval = 1.0 / sample_fps
+        next_sample = time.monotonic()
         last_sample = None
+        measured_interval = None
         measured_fps = None
         samples = 0
         latest_gloss = "--"
@@ -102,10 +161,11 @@ def main() -> int:
             now = time.monotonic()
             if now >= next_sample:
                 if last_sample is not None:
-                    instant_fps = 1.0 / max(now - last_sample, 1e-6)
-                    measured_fps = instant_fps if measured_fps is None else 0.9 * measured_fps + 0.1 * instant_fps
+                    elapsed = max(now - last_sample, 1e-6)
+                    measured_interval = elapsed if measured_interval is None else 0.9 * measured_interval + 0.1 * elapsed
+                    measured_fps = 1.0 / measured_interval
                 last_sample = now
-                next_sample = now + 1.0 / sample_fps
+                next_sample = next_sample_deadline(next_sample, now, sample_interval)
                 # Sample by elapsed time rather than assuming the webcam delivers
                 # 30 fps. Never mirror the frame before feature extraction.
                 prediction = infer.push_frame(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
@@ -115,6 +175,7 @@ def main() -> int:
                     latest_gloss_time = time.monotonic()
                     print(f"[gloss] {latest_gloss}", flush=True)
 
+            draw_landmarks(bgr, infer.last_keypoints)
             raw = "Waiting for enough hand frames"
             if samples < window:
                 raw = f"Warming up: {samples}/{window} frames"
@@ -123,7 +184,11 @@ def main() -> int:
                 raw = f"Candidate: {actions[best]} ({infer.last_probs[best]:.0%})"
             stable = latest_gloss if time.monotonic() - latest_gloss_time < 5 else "--"
             rate = f"Sampling: {measured_fps:.1f}/{sample_fps:g} fps" if measured_fps else "Starting camera"
-            lines = [model_path.stem, raw, f"Last accepted: {stable}", rate, "Q / Esc: quit"]
+            lines = [model_path.stem, raw, f"Last accepted: {stable}", rate]
+            if infer.last_probs is not None:
+                best_three = np.argsort(infer.last_probs)[-3:][::-1]
+                lines.extend(f"Guess {rank}: {actions[i]} ({infer.last_probs[i]:.0%})" for rank, i in enumerate(best_three, 1))
+            lines.append("Q / Esc: quit")
             if measured_fps is not None and measured_fps < sample_fps * 0.8:
                 lines.append("Below target rate: live timing differs from training")
             for i, text in enumerate(lines):
@@ -138,7 +203,8 @@ def main() -> int:
     finally:
         if infer is not None:
             infer.close()
-        cap.release()
+        if cap is not None:
+            cap.release()
         cv2.destroyAllWindows()
     return 0
 

@@ -1,8 +1,9 @@
 ASL MODEL TESTING GUIDE FOR TEAM MEMBERS
 Windows laptops and PowerShell
 
-Both models recognize 32 signs plus an idle class.
-The idle class represents resting or being between signs.
+The default model, asl_32word_test3, recognizes 32 signs plus an idle class.
+The idle class represents resting or being between signs. Older models can
+be selected explicitly for comparison; their supported signs differ.
 
 You need a Windows laptop, a webcam, Git, internet for initial setup, and
 64-bit Python 3.11. The models can run on the laptop CPU. A Jetson and the
@@ -86,7 +87,7 @@ Everyone creates their own .venv locally. Do not copy another person's
 environment or commit .venv to Git.
 
 
-4. CHECK THAT MODEL 1 LOADS
+4. CHECK THAT MODEL 3 LOADS
 
 Run:
 
@@ -105,20 +106,23 @@ These appeared during the successful setup check. If you see a traceback,
 an Error message, or the final success line is missing, send the full output.
 
 
-5. START MODEL 1 WITH THE WEBCAM
+5. START MODEL 3 WITH THE WEBCAM
 
 Run:
 
     .\.venv\Scripts\python.exe .\jetson-code\live_local.py
 
-The default model is asl_32word_test1. A webcam preview should open. Initial
+The default model is asl_32word_test3. A webcam preview should open. Initial
 startup can take a little time, and MediaPipe may download a landmark model
 on the first run.
 
 - Use good lighting and keep your upper body and both hands visible.
-- Allow about three seconds for the initial window to fill at the target
-  sampling rate. A slower laptop may take longer.
-- Candidate is the current model guess. It is not yet an accepted sign.
+- At 15 fps, the 30-frame window takes about two seconds to fill. The first
+  accepted sign needs eight agreeing windows, so allow about 2.5 seconds
+  from startup. A slower laptop may take longer.
+- The skeleton shows the raw body and hand landmarks used by the model.
+- Candidate and the top three probabilities show current model guesses.
+  These are not yet accepted signs; _idle means resting or between signs.
 - Last accepted shows a recently accepted sign. It remains visible briefly,
   so do not count the same displayed label repeatedly.
 - Each new [gloss] line in PowerShell is a new accepted prediction.
@@ -129,11 +133,11 @@ work when the preview window has focus. To stop it from PowerShell, use
 Ctrl+C.
 
 
-6. FOLLOW THE SAME TEST PROCEDURE FOR BOTH MODELS
+6. FOLLOW THE SAME TEST PROCEDURE FOR EACH MODEL
 
-Perform each sign five times. Use the same order for both models. Sign
+For model 3, test yes, no, help, water, and doctor five times each. Sign
 naturally, then return to a neutral pose for 2 to 3 seconds between attempts.
-Keep the lighting, camera position, and distance consistent for both runs.
+Keep the lighting, camera position, and distance consistent across runs.
 
 For each attempt, use NEW [gloss] messages to record one outcome:
 
@@ -149,21 +153,30 @@ After the sign trials, remain neutral for 15 seconds with your hands at
 rest. Record any NEW accepted predictions during this interval. The idle
 class is suppressed and should not produce a spoken-word gloss.
 
-If you test more signs, use words from the supported list below. Keep the
-same words and number of attempts for both models. Do not change confidence
-or stability settings between runs.
+If you test more signs with model 3, use words from the supported list below.
+For comparisons, use only signs supported by every model being compared,
+in the same order and with the same number of attempts. Do not change
+confidence or stability settings between runs.
 
 
-7. TEST MODEL 2
+7. OPTIONAL: COMPARE WITH MODELS 1 AND 2
 
-Close model 1 first. Then run:
+Close the current preview first. Select model 1 explicitly with:
+
+    .\.venv\Scripts\python.exe .\jetson-code\live_local.py --model .\jetson-code\models\asl_32word_test1\asl_32word_test1.h5
+
+Or select model 2 with:
 
     .\.venv\Scripts\python.exe .\jetson-code\live_local.py --model .\jetson-code\models\asl_32word_test2\asl_32word_test2.h5
 
 Repeat the procedure in step 6 and complete a separate results form for
-asl_32word_test2. The model name is also displayed in the preview window.
+each selected model. The model name is displayed in the preview window.
+Use shared signs such as yes, no, and help for comparisons. Models 1 and 2
+do not support water or doctor; skip those rows when testing older models.
+Each model's model_meta.json contains its exact actions list.
 
-Optional load check for model 2 without opening the camera:
+Append --check to either command for a load check without opening the camera,
+for example:
 
     .\.venv\Scripts\python.exe .\jetson-code\live_local.py --model .\jetson-code\models\asl_32word_test2\asl_32word_test2.h5 --check
 
@@ -177,7 +190,7 @@ For another camera, try:
 
     .\.venv\Scripts\python.exe .\jetson-code\live_local.py --camera 1
 
-You can also append --camera 1 to the model 2 command.
+You can also append --camera 1 to any explicit model command.
 
 Pressing Q in PowerShell does nothing
 Click the webcam preview first, then press Q or Esc. Use Ctrl+C when the
@@ -205,14 +218,14 @@ timing does not measure Jetson performance.
 
 9. RESULTS FORM
 
-Copy and complete this form once for each model, then send both forms
+Copy and complete this form once for each model tested, then send the forms
 back to the team. Include the full error text if any command failed.
 
 Tester:
 Date:
 Laptop model and operating system:
 Camera used:
-Model tested: asl_32word_test1 / asl_32word_test2
+Model tested: asl_32word_test3 / asl_32word_test1 / asl_32word_test2
 Displayed sampling FPS:
 Lighting and approximate distance from camera:
 
@@ -220,8 +233,11 @@ Sign    Correct / 5    Wrong / 5    No output / 5    Extra predictions
 yes     __________    _________    _____________    _________________
 no      __________    _________    _____________    _________________
 help    __________    _________    _____________    _________________
-pain    __________    _________    _____________    _________________
-need    __________    _________    _____________    _________________
+water   __________    _________    _____________    _________________
+doctor  __________    _________    _____________    _________________
+
+For older models, mark water and doctor as unsupported; use shared signs
+for comparisons and add any additional shared signs under Other signs.
 
 Wrong labels observed for each sign:
 
@@ -232,14 +248,14 @@ Other signs tested and results:
 Other observations, warnings, or errors:
 
 
-SUPPORTED SIGNS
+MODEL 3 SUPPORTED SIGNS
 
-again, allergy, arm, back, better, breathe, chest, cough, dizzy,
-dont_understand, fever, head, help, here, i_me, left, leg, medicine,
-nausea, need, no, pain, right, sick, slow, stomach, strong, throat,
-vomit, weak, worse, yes
+allergy, arm, back, bathroom, breathe, chest, cold, cough, dizzy, doctor,
+dont_understand, family, fever, head, help, hot, left, leg, medicine, no,
+right, sick, stomach, strong, thank_you, throat, vomit, wait, want, water,
+worse, yes
 
-The labels dont_understand and i_me mean "don't understand" and "I/me".
+The labels dont_understand and thank_you mean "don't understand" and "thank you".
 The additional _idle class represents no sign and is not a test word.
 
 
