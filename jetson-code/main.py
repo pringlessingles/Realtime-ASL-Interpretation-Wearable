@@ -28,7 +28,7 @@ class FrameSampler:
     """Keep every Nth decoded frame.
 
     The model is trained on every 2nd frame of 30 fps video (15 fps). The glasses stream is about
-    30 fps, so FRAME_STRIDE=2 gives the model the same timing it was trained on. The stride is
+    15 fps, so FRAME_STRIDE=1 supplies the same target rate. The stride is
     applied to arriving frames (before the queue that drops frames when inference is slow), so it
     does not depend on how fast inference runs. Set FRAME_STRIDE=1 to use every frame.
     """
@@ -51,7 +51,7 @@ def env_bool(name: str, default: bool) -> bool:
 
 
 DEFAULT_MODEL_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "models", "asl_32word_v3", "asl_32word_v3.h5"
+    os.path.dirname(os.path.abspath(__file__)), "models", "asl_36word_old", "asl_36word_old.h5"
 )
 
 
@@ -83,14 +83,25 @@ def model_settings(meta: dict) -> dict:
         frame_size = (int(meta["frame_size"][0]), int(meta["frame_size"][1]))
     else:
         frame_size = None
+    mp_meta = meta.get("mediapipe") or {}
+    pose_complexity = int(mp_meta.get("pose_complexity", meta.get("model_complexity", 0)))
+    hands_complexity = mp_meta.get("hands_complexity")
+    hands_env = os.environ.get("HANDS_COMPLEXITY")
+    if hands_env:
+        hands_complexity = int(hands_env)
     return {
         "actions": actions,
         "sequence_length": env_int("SEQUENCE_LENGTH", int(meta.get("window", 30))),
         "stable_n": env_int("STABLE_N", int(meta.get("stable_n", 10))),
         "threshold": env_float("THRESHOLD", float(meta.get("threshold", 0.5))),
         "min_hand_frac": env_float("MIN_HAND_FRAC", float(meta.get("min_hand_frac", 0.6))),
-        "frame_stride": env_int("FRAME_STRIDE", int(meta.get("frame_stride", 2))),
-        "model_complexity": env_int("MODEL_COMPLEXITY", int(meta.get("model_complexity", 0))),
+        # Exported frame_stride describes 30 fps training footage. The deployed sender is 15 fps.
+        "frame_stride": env_int("FRAME_STRIDE", 1),
+        "model_complexity": env_int("MODEL_COMPLEXITY", pose_complexity),
+        "hands_complexity": None if hands_complexity is None else int(hands_complexity),
+        "min_detection_confidence": float(mp_meta.get("min_detection_confidence", 0.5)),
+        "min_tracking_confidence": float(mp_meta.get("min_tracking_confidence", 0.5)),
+        "repeat_reset": env_int("REPEAT_RESET", int(meta.get("repeat_reset", 15))),
         "frame_size": frame_size,
     }
 
@@ -414,7 +425,7 @@ def main() -> None:
     payload_format = env_str("PAYLOAD_FORMAT", "h264").strip().lower()
     stats_interval = env_int("STATS_INTERVAL_SEC", 5)
 
-    # Default: the 32-word model shipped next to this file; MODEL_PATH overrides it.
+    # Default: the 36-word old-profile model; MODEL_PATH overrides it.
     model_path = env_str("MODEL_PATH", DEFAULT_MODEL_PATH)
     if not os.path.isfile(model_path):
         raise RuntimeError(f"Model file not found: {model_path}. Set MODEL_PATH to a trained LSTM .h5 file.")
@@ -448,8 +459,11 @@ def main() -> None:
         threshold=settings["threshold"],
         stable_n=settings["stable_n"],
         model_complexity=settings["model_complexity"],
+        hands_complexity=settings["hands_complexity"],
+        min_detection_confidence=settings["min_detection_confidence"],
+        min_tracking_confidence=settings["min_tracking_confidence"],
         infer_width=env_int("INFER_WIDTH", 640),
-        repeat_reset=env_int("REPEAT_RESET", 15),
+        repeat_reset=settings["repeat_reset"],
         min_hand_frac=settings["min_hand_frac"],
         frame_size=settings["frame_size"],
         parallel=env_bool("PARALLEL_MEDIAPIPE", True),
@@ -463,7 +477,8 @@ def main() -> None:
         f"[main] actions={','.join(settings['actions'])} window={settings['sequence_length']} "
         f"frame_stride={settings['frame_stride']} frame_size={settings['frame_size']} "
         f"threshold={settings['threshold']} stable_n={settings['stable_n']} "
-        f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']}"
+        f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']} "
+        f"hands_complexity={settings['hands_complexity']} repeat_reset={settings['repeat_reset']}"
     )
     if payload_format == "jpeg":
         from decode_jpeg import JpegPayloadDecoder

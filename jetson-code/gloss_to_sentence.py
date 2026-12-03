@@ -27,6 +27,7 @@ DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2:3b")
 
 # Label -> words as a person would say them.
 SPOKEN = {
+    "cant": "can't",
     "dont_understand": "don't understand",
     "thank_you": "thank you",
     "i_me": "I / me",

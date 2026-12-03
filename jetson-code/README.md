@@ -220,6 +220,25 @@ python3 -c "import av; print('av', av.__version__)"
 
 ## Model file and `MODEL_PATH`
 
+The default model is now `models/asl_36word_old/asl_36word_old.h5`. It recognizes
+36 signs plus idle, including CAN'T, EAT, NEED and PAIN. Its exported settings are
+30 frames, 640 x 360, confidence 0.7, stability 8, hand fraction 0.6,
+repeat reset 15, and Pose/Hands complexity 0 with detection/tracking confidence 0.5.
+The deployed ESP32 supplies 15 FPS, so the application defaults to `FRAME_STRIDE=1`
+to match the model's effective 15 FPS. The metadata's stride 2 applies to its
+30 FPS training recordings. Keep the exported metadata unchanged beside the model.
+
+Run inside the existing host-networked container:
+
+```bash
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_old/asl_36word_old.h5 \
+FRAME_STRIDE=1 \
+PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=0 \
+OLLAMA_HOST_URL=http://127.0.0.1:11434 \
+python3 main.py
+```
+
 **Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/action_3word_noface.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
 
 **No-face models (current code).** `main.py` now extracts **258 features per frame** (MediaPipe Pose + Hands, no face) with `asl_features.py`. This file must be the same one the model was trained with: the 3-word Colab notebook writes it next to the model (`asl_features.py` and `model_meta.json` are downloaded together with `action_3word_noface.h5`). A model trained on the old 1662-feature Holistic layout (such as the original `models/action.h5`) is rejected at startup with an explanatory error; it needs the previous version of this code or retraining. `main.py` also checks that the model's window length (`SEQUENCE_LENGTH`) and number of outputs (`ACTIONS`) fit.
