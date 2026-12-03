@@ -27,7 +27,7 @@ NARM is a prototype for camera-equipped glasses that help bridge communication b
 - A supplied model for **hello**, **thanks**, and **iloveyou**. Its [metadata](jetson-code/models/model_meta.json) specifies 258 features per frame and a 20-frame window.
 - Confidence, stability, and hand-presence checks before reporting a recognized sign.
 - Terminal predictions and an optional browser preview with video, landmarks, probabilities, and recent recognized words.
-- Automatic streaming after Wi-Fi connects, plus BOOT-button stop/restart control.
+- BOOT-button control to start and stop streaming after Wi-Fi connects.
 
 The current firmware targets **1920x1080 capture output at 15 FPS**. This is a configuration target, not a measured guarantee of video throughput or recognition speed. The sensor stays in its native 1080p30 mode and the driver delivers every other frame.
 
@@ -131,7 +131,7 @@ In `menuconfig`:
 2. Under **Camera Streaming Configuration -> Streaming mode**, select **Send H.264 over TCP to Jetson**.
 3. Set the Jetson IP to its actual address on that network and the TCP port to match the receiver.
 4. Use capture dimensions **1920x1080** and capture output **15 FPS**.
-5. Keep stream toggle GPIO **35** for the onboard BOOT button, and enable **Start streaming automatically after Wi-Fi connects**.
+5. Keep stream toggle GPIO **35** for the onboard BOOT button.
 6. Preserve the checked-in Waveshare camera, ESP32-C6 SDIO, flash, and PSRAM settings.
 
 ```bash
@@ -255,7 +255,9 @@ read -r -p "ESP32 serial port: " ESP32_PORT
 idf.py -p "$ESP32_PORT" flash monitor
 ```
 
-Use the actual serial port, such as a Linux `/dev/ttyACM*` device or Windows `COM*` port. After Wi-Fi connects, the board starts streaming automatically. Release BOOT during reset; after startup, press BOOT to stop streaming and press it again to restart.
+Use the actual serial port, such as a Linux `/dev/ttyACM*` device or Windows `COM*` port. Keep BOOT released during power-up or reset.
+
+Once Wi-Fi connects and the firmware prints `ready`, press BOOT to start streaming. Press it again to stop streaming and close the connection. Each subsequent press toggles the stream.
 
 For an already flashed board, power/reset it and use `idf.py -p "$ESP32_PORT" monitor` to view logs. Exit the ESP-IDF monitor with **Ctrl+]**.
 
@@ -271,6 +273,7 @@ Expected log formats below are illustrative, not benchmark measurements:
 
 ```text
 ESP32:
+press GPIO 35 button to start streaming
 connected to Jetson at <receiver-ip>:<tcp-port>
 video started
 stats: encoded=... sent=... fps=... bitrate=... queue=... age=...ms

@@ -76,7 +76,18 @@ static unsigned ulTaskNotifyTake(int clear, unsigned timeout) {
 static void vTaskDelay(unsigned delay) {
   if (scenario == BUTTON_EVENTS) {
     ticks += delay;
-    if (ticks >= 625) longjmp(finished, 1);
+    if (ticks == 250) {
+      assert(!s_streaming && notifications == 0 && shutdowns == 0);
+    }
+    if (ticks == 550) {
+      assert(s_streaming && notifications == 1 && shutdowns == 0);
+      s_sock = 42;
+    }
+    if (ticks == 850) {
+      assert(!s_streaming && s_stop_requested);
+      assert(notifications == 1 && shutdowns == 1);
+    }
+    if (ticks >= 925) longjmp(finished, 1);
   }
 }
 static TickType_t xTaskGetTickCount(void) { return ticks; }
@@ -87,9 +98,10 @@ static int gpio_config(const gpio_config_t *config) {
 }
 static int gpio_get_level(int gpio) {
   (void)gpio;
-  /* Two active-low presses, with enough release time for debouncing. */
+  /* Three active-low presses, with enough release time for debouncing. */
   return (ticks >= 250 && ticks < 300) ||
-         (ticks >= 550 && ticks < 600) ? 0 : 1;
+         (ticks >= 550 && ticks < 600) ||
+         (ticks >= 850 && ticks < 900) ? 0 : 1;
 }
 static int shutdown(int sock, int how) {
   (void)sock; (void)how; ++shutdowns; return 0;
@@ -124,12 +136,9 @@ static void run_connection(stream_ctx_t *ctx, int sock) {
 CHECKS = r"""
 int main(void) {
   scenario = BUTTON_EVENTS;
-  s_streaming = true;
-  s_stop_requested = false;
-  s_sock = 42;
   if (setjmp(finished) == 0) button_task((void *)1);
   assert(s_streaming && s_stop_requested);
-  assert(shutdowns == 1 && notifications == 1);
+  assert(shutdowns == 1 && notifications == 2);
 
   for (scenario = RESTART_DURING_CLEANUP;
        scenario <= CANCEL_AND_STOP; ++scenario) {
@@ -150,7 +159,7 @@ int main(void) {
 
 class JetsonStreamControlTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("gcc"), "requires GCC on PATH")
-    def test_button_restart_and_cancelled_connect(self):
+    def test_button_start_stop_restart_and_cancelled_connect(self):
         source = (Path(__file__).parents[1] / "main/h264_stream_main.c").read_text()
         control = "\n".join(
             firmware_function(source, name) for name in ("stream_task", "button_task")

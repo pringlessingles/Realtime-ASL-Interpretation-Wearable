@@ -12,27 +12,27 @@ The checked-in defaults select **Send H.264 over TCP to Jetson** with:
 - Jetson `10.42.0.1:5000`
 - Native OV5647 capture at **1920x1080**, with a **15 FPS** capture output target and no resize
 - **GPIO35**, the onboard **BOOT** button, as the active-low stream toggle
-- **Start streaming automatically after Wi-Fi connects** enabled
 
 GPIO35 is connected to BOOT in the [Waveshare schematic, page 1](https://files.waveshare.com/wiki/ESP32-P4-WIFI6/ESP32-P4-WIFI6-datasheet.pdf).
-Release BOOT during reset so the board boots normally. The firmware connects
-and starts streaming automatically after Wi-Fi is ready. Press BOOT to stop
-streaming and close the TCP connection; press it again to restart. An external
-momentary switch may instead connect the configured GPIO to GND; the firmware
-enables its internal pull-up. Choose a free pin if changing the GPIO.
+Keep BOOT released during power-up or reset. After Wi-Fi connects and the
+firmware prints `ready`, press BOOT to start streaming. Press it again to stop
+streaming and close the TCP connection. Each subsequent press toggles the
+stream. An external momentary switch may instead connect the configured GPIO
+to GND. The firmware enables its internal pull-up. Choose a free pin if changing
+the GPIO.
 
-Start `jetson-code/main.py` on the Jetson before powering or resetting the board. After building
-and flashing, expect `connected to Jetson at 10.42.0.1:5000`, followed by
-`stats:` lines every five seconds. Approximately 15 FPS is the demo throughput
-target; measured throughput depends on the hardware and network.
+Start `jetson-code/main.py` on the Jetson before pressing BOOT to start streaming.
+Expect `connected to Jetson at 10.42.0.1:5000`, followed by `stats:` lines every
+five seconds. Approximately 15 FPS is the demo throughput target. Measured
+throughput depends on the hardware and network.
 
 The sensor stays in its native 1080p30 mode. The video driver delivers every
 other frame, so encoding and streaming run at 15 FPS. The Jetson defaults to
 `FRAME_STRIDE=1` to use every delivered frame and match the model's 15 FPS training.
 
 Existing local `sdkconfig` values override defaults. Check the streaming mode,
-network settings, GPIO, resolution, and enabled autostart in `idf.py menuconfig`
-before rebuilding an existing checkout.
+network settings, GPIO, and resolution in `idf.py menuconfig` before rebuilding
+an existing checkout.
 
 ## Browser H.264 mode
 
@@ -103,8 +103,7 @@ Set these menu items:
 2. **Camera Streaming Configuration**
    - Under **Streaming mode**, select **Send H.264 over TCP to Jetson** for the demo.
    - Set Jetson IP **10.42.0.1**, TCP port **5000**, button GPIO **35**,
-     capture dimensions **1920x1080**, and capture frame rate **15**. Enable
-     **Start streaming automatically after Wi-Fi connects**.
+     capture dimensions **1920x1080**, and capture frame rate **15**.
    - For direct browser playback, select **Serve browser H.264 stream (native
      capture)** and adjust its HTTP port and H.264 settings if needed.
    - To restore MJPEG, select **Serve browser MJPEG stream**. Set **Frame width
@@ -154,8 +153,8 @@ The resize helper can also be checked on a computer with GCC, from `esp32-p4`:
     idf.py build
     idf.py -p <PORT> flash monitor
 
-After the ESP32 joins Wi-Fi, it automatically starts the Jetson stream. Press
-BOOT to stop and again to restart. In an alternate browser mode, open the printed URL.
+In Jetson mode, wait for the ESP32 to join Wi-Fi and print `ready`, then press
+BOOT to start or stop the stream. In an alternate browser mode, open the printed URL.
 
 Open logs without flashing with `idf.py -p <PORT> monitor`; exit with Ctrl+].
 

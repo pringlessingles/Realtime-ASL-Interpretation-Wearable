@@ -14,6 +14,7 @@ training/collection/
   template/helpers.py      Python side: saving clips, capture check, Colab callbacks
   template/app.js          browser UI: flash, countdown, recording, review/replay
   notebooks/collect_<word>.ipynb   generated output
+  narm_only_notebooks/record_<word>.ipynb   three-take benchmark notebooks
 ```
 
 Never hand-edit a generated notebook. Change `template/` and regenerate:
@@ -22,6 +23,16 @@ Never hand-edit a generated notebook. Change `template/` and regenerate:
 python make_notebooks.py --word back        # one notebook
 python make_notebooks.py --all              # all words in WORDS
 ```
+
+## Record the additional NARM signs
+
+Open the [three-take notebooks](narm_only_notebooks/) in Colab. There is one notebook per sign for the 24 signs
+in `asl_36word_new` outside the [Kaggle comparison](../../docs/ASL_Benchmark.md). Each notebook records
+three approved 3-second clips at 30 FPS and 640 × 360, for 72 clips per signer. Enter the same `PERSON` in
+each notebook and follow the recording steps below. The notebooks save the clips and manifest in
+`MyDrive/NARM_additional_signs/`. Run **3. Summary** in each notebook to check the count or download a zip.
+
+To regenerate this set, run `python make_notebooks.py --narm-only` from `training/collection/`.
 
 ## Before you record: check your hands
 
@@ -32,8 +43,8 @@ collection notebooks deliberately do not.)
 
 ## Using a notebook
 
-1. Open Colab (desktop Chrome), choose **File > Upload notebook**, pick `notebooks/collect_<word>.ipynb`
-   (or open it from GitHub). The default runtime is fine; there is nothing to install.
+1. Open Colab (desktop Chrome) and choose **File > Upload notebook**, or open the notebook from GitHub.
+   For training collection, choose `notebooks/collect_<word>.ipynb`. The default runtime has the dependencies.
 2. In **1. Config** type your first name into `PERSON` (lowercase). Leave everything else alone.
 3. Run **Setup** (it mounts Google Drive, click Allow), then **2. Record takes**, and allow the camera.
 4. Per take: the word flashes, 3-2-1 countdown, then recording with a `REC n/90` counter in the corner.
@@ -42,7 +53,7 @@ collection notebooks deliberately do not.)
    repeated frames).
 6. **Good - save** keeps the take and starts the next one. **Bad - retry** discards it and redoes the
    same take. **Stop session** ends early (the unreviewed take is discarded).
-7. It stops at `TAKES` good takes (default 30). Re-running the cell resumes where you left off.
+7. It stops at `TAKES` good takes. Re-running the cell resumes where you left off.
 8. Run **3. Summary** to check the result (tick `DOWNLOAD_ZIP` to also get a zip).
 
 ## Capture spec (identical for the whole team)

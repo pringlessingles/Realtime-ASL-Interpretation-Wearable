@@ -62,10 +62,10 @@ Configure:
 - Jetson IP `10.42.0.1`, TCP port `5000`.
 - Stream toggle button GPIO `35`: the Waveshare ESP32-P4-WIFI6 onboard BOOT
   button, confirmed in the [board schematic, page 1](https://files.waveshare.com/wiki/ESP32-P4-WIFI6/ESP32-P4-WIFI6-datasheet.pdf).
-  Release BOOT during reset; use it after the firmware prints `ready`.
+  Keep BOOT released during power-up or reset. Use it after the firmware prints
+  `ready`.
   For an external momentary switch, use a free configured GPIO and GND.
   The firmware enables the internal pull-up and detects an active-low press.
-- Enable **Start streaming automatically after Wi-Fi connects**.
 - Frame width `1920`, height `1080`, FPS `15`. The sender uses native capture
   without resizing. Start with 4 Mbps, I-frame period 30, QP 25 to 35.
   The sensor remains in its 1080p30 mode; the driver delivers every other frame
@@ -81,10 +81,14 @@ settings take precedence, so check them before rebuilding. Avoid repeating
     idf.py build
     idf.py -p <PORT> flash monitor
 
-After Wi-Fi connects, streaming starts automatically. Expected ESP logs:
+After Wi-Fi connects, the ESP32 logs that it is ready and waits for a button press.
 
     Wi-Fi modem sleep disabled (WIFI_PS_NONE)
-    auto-starting camera stream
+    ready: 1920x1080@15 H.264 to 10.42.0.1:5000, toggle button GPIO 35
+    press GPIO 35 button to start streaming
+
+Press BOOT to start the stream. The ESP32 logs the connection and video startup
+after the Jetson accepts the connection.
 
     connected to Jetson at 10.42.0.1:5000
     video started
@@ -139,8 +143,8 @@ ESP32 sender at the sensor's native 1920x1080 capture size.
 ### TCP repeatedly reconnects
 
 - Confirm the Jetson IP and port.
-- Start main.py before powering/resetting the board, or let the sender retry
-  until the receiver is listening.
+- Start `main.py` before pressing BOOT to begin streaming, or let the sender
+  retry until the receiver is listening.
 - Check firewall rules and the ESP TCP send-timeout setting.
 
 If `connected to Jetson` and `video started` are followed by `no valid buffer`

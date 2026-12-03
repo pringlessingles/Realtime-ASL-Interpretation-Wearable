@@ -12,6 +12,7 @@ Usage (run from anywhere):
     python make_notebooks.py --word back          # one notebook (test notebook)
     python make_notebooks.py --words back,pain    # a few
     python make_notebooks.py --all                # every word in WORDS
+    python make_notebooks.py --narm-only          # three takes per remaining benchmark sign
     python make_notebooks.py --word back --out /tmp/x   # custom output folder
 
 Output goes to  training/collection/notebooks/collect_<word>.ipynb  by default.
@@ -27,6 +28,13 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(HERE, "template")
 DEFAULT_OUT = os.path.join(HERE, "notebooks")
+NARM_ONLY_OUT = os.path.join(HERE, "narm_only_notebooks")
+NARM_MODEL_META = os.path.join(HERE, "..", "..", "jetson-code", "models", "asl_36word_new", "model_meta.json")
+
+# The signs already covered by the Kaggle comparison in docs/ASL_Benchmark.md.
+COMPARISON_SIGNS = {
+    "arm", "bathroom", "eat", "head", "hot", "need", "no", "sick", "thank_you", "wait", "water", "yes",
+}
 
 # The label folders under training/raw_videos/. "upper" and "lower" were in the
 # original 34-word list but have no folders yet; add them here if they are kept.
@@ -47,6 +55,7 @@ DISPLAY_OVERRIDES = {
 
 # Where the notebooks save takes in Google Drive unless --drive-folder says otherwise.
 DEFAULT_DRIVE_FOLDER = "ASL_collection"
+NARM_ONLY_DRIVE_FOLDER = "NARM_additional_signs"
 
 
 def display_name(word):
@@ -86,7 +95,7 @@ def _code(word, index, text, hidden=False):
 INTRO_MD = """\
 # ASL data collection - **{display}**
 
-Records short webcam takes of the sign **{display}** for the new training set. Every take you approve is
+Records short webcam takes of the sign **{display}** {purpose}. Every take you approve is
 saved as a video clip plus a row in `manifest.csv`. Keypoints are extracted later from the clips, so there is
 **nothing to install** in this notebook.
 
@@ -124,7 +133,7 @@ WORD_DISPLAY = {display!r}       # text flashed on screen
 # Your first name, lowercase letters/digits, e.g. "newton"
 PERSON = "" #@param {{type:"string"}}
 # Good takes to collect for this word
-TAKES = 30 #@param {{type:"integer"}}
+TAKES = {takes} #@param {{type:"integer"}}
 
 FPS = 30                   # capture rate; 30 lets you derive 15 or 10 fps later
 CLIP_SECONDS = 3.0         # 3.0 s -> 90 frames
@@ -135,8 +144,8 @@ AUTO_CONTINUE = True       # False = click "Start next take" between takes
 MIRROR_PREVIEW = False     # cosmetic: mirrors only the live preview, never the saved frames
 
 USE_DRIVE = True           # save to Google Drive (recommended; survives disconnects)
-DRIVE_FOLDER = "{drive_folder}"
-LOCAL_FOLDER = "/content/asl_collection_output"   # used if Drive is off/unavailable
+DRIVE_FOLDER = {drive_folder}
+LOCAL_FOLDER = "{local_folder}"   # used if Drive is off/unavailable
 '''
 
 RUN_PREFIX = '''\
@@ -163,7 +172,7 @@ if DOWNLOAD_ZIP:
 """
 
 
-def build_notebook(word, drive_folder=DEFAULT_DRIVE_FOLDER):
+def build_notebook(word, drive_folder=None, *, narm_only=False):
     if not re.fullmatch(r"[a-z0-9_]+", word):
         raise ValueError("word must be lowercase letters/digits/underscores: %r" % word)
     display = display_name(word)
@@ -172,10 +181,25 @@ def build_notebook(word, drive_folder=DEFAULT_DRIVE_FOLDER):
     if "'''" in app_js:
         raise ValueError("app.js must not contain ''' (it is embedded in a Python raw string)")
 
-    frames = 90
+    if narm_only:
+        name = f"record_{word}.ipynb"
+        takes = 3
+        purpose = "for the NARM benchmark at 640 × 360 and 30 FPS"
+        default_drive_folder = NARM_ONLY_DRIVE_FOLDER
+        local_folder = "/content/narm_additional_signs"
+    else:
+        name = f"collect_{word}.ipynb"
+        takes = 30
+        purpose = "for the new training set"
+        default_drive_folder = DEFAULT_DRIVE_FOLDER
+        local_folder = "/content/asl_collection_output"
+    if drive_folder is None:
+        drive_folder = default_drive_folder
+
     cells = [
-        _md(word, 0, INTRO_MD.format(display=display, frames=frames, seconds=3.0, takes=30)),
-        _code(word, 1, CONFIG_CODE.format(word=word, display=display, drive_folder=drive_folder)),
+        _md(word, 0, INTRO_MD.format(display=display, frames=90, seconds=3.0, takes=takes, purpose=purpose)),
+        _code(word, 1, CONFIG_CODE.format(word=word, display=display, takes=takes,
+                                         drive_folder=json.dumps(drive_folder), local_folder=local_folder)),
         _code(word, 2, '#@title Setup - press play (do not edit) { display-mode: "form" }\n' + helpers, hidden=True),
         _code(word, 3, RUN_PREFIX + app_js.strip("\n") + RUN_SUFFIX, hidden=True),
         _code(word, 4, SUMMARY_CODE, hidden=True),
@@ -183,7 +207,7 @@ def build_notebook(word, drive_folder=DEFAULT_DRIVE_FOLDER):
     return {
         "cells": cells,
         "metadata": {
-            "colab": {"name": "collect_%s.ipynb" % word, "provenance": []},
+            "colab": {"name": name, "provenance": []},
             "kernelspec": {"display_name": "Python 3", "name": "python3"},
             "language_info": {"name": "python"},
         },
@@ -192,11 +216,12 @@ def build_notebook(word, drive_folder=DEFAULT_DRIVE_FOLDER):
     }
 
 
-def write_notebook(word, out_dir, drive_folder=DEFAULT_DRIVE_FOLDER):
+def write_notebook(word, out_dir, drive_folder=None, *, narm_only=False):
+    notebook = build_notebook(word, drive_folder, narm_only=narm_only)
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "collect_%s.ipynb" % word)
+    path = os.path.join(out_dir, notebook["metadata"]["colab"]["name"])
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(build_notebook(word, drive_folder), fh, indent=1, ensure_ascii=False)
+        json.dump(notebook, fh, indent=1, ensure_ascii=False)
         fh.write("\n")
     return path
 
@@ -207,24 +232,33 @@ def main(argv=None):
     group.add_argument("--word", help="generate a single notebook for this word")
     group.add_argument("--words", help="comma-separated words")
     group.add_argument("--all", action="store_true", help="generate every word in WORDS")
-    parser.add_argument("--out", default=DEFAULT_OUT, help="output folder (default: %(default)s)")
+    group.add_argument(
+        "--narm-only", action="store_true",
+        help="generate three-take notebooks for NARM signs outside the Kaggle comparison",
+    )
+    parser.add_argument("--out", help="output folder (default: notebooks/ or narm_only_notebooks/)")
     parser.add_argument(
         "--drive-folder",
-        default=DEFAULT_DRIVE_FOLDER,
-        help="Google Drive folder the takes are saved under (default: %(default)s)",
+        help="Google Drive folder for takes (default: ASL_collection or NARM_additional_signs)",
     )
     args = parser.parse_args(argv)
 
-    if args.all:
+    if args.narm_only:
+        with open(NARM_MODEL_META, encoding="utf-8") as fh:
+            words = [word for word in json.load(fh)["actions"] if word != "_idle" and word not in COMPARISON_SIGNS]
+    elif args.all:
         words = list(WORDS)
     elif args.words:
         words = [w.strip() for w in args.words.split(",") if w.strip()]
     else:
         words = [args.word.strip()]
 
+    out_dir = args.out
+    if out_dir is None:
+        out_dir = NARM_ONLY_OUT if args.narm_only else DEFAULT_OUT
     for word in words:
-        print("wrote", write_notebook(word, args.out, args.drive_folder))
-    print("%d notebook(s) -> %s" % (len(words), args.out))
+        print("wrote", write_notebook(word, out_dir, args.drive_folder, narm_only=args.narm_only))
+    print("%d notebook(s) -> %s" % (len(words), out_dir))
     return 0
 
 
