@@ -1,0 +1,85 @@
+NARM CHECKPOINT COMPARISON ON MIN AND AARON TEST CLIPS
+
+The input folder was training/narm_benchmark/min.
+The combined test used 72 MP4s across 24 signs. It included 69 clips
+from Min's manifest and Aaron's three allergy clips in the allergy folder.
+The MP4s decoded at 640 x 360 and 30 FPS with 90 frames per clip.
+
+OVERALL RESULTS
+
+Checkpoint              54 shared clips     All 72 clips    Supported clips
+asl_32word_test1          30/54 (55.6%)    28/72 (38.9%)      28/57 (49.1%)
+asl_32word_test2          29/54 (53.7%)    26/72 (36.1%)      26/57 (45.6%)
+asl_32word_test3          33/54 (61.1%)    37/72 (51.4%)      37/66 (56.1%)
+asl_36word_old            29/54 (53.7%)    38/72 (52.8%)      38/72 (52.8%)
+asl_36word_new            34/54 (63.0%)    44/72 (61.1%)      44/72 (61.1%)
+
+The 54 shared clips cover the 18 signs supported by all five checkpoints.
+For that column, each model selects from the same 18 labels, including
+allergy. All five models were rescored with this expanded set of choices.
+The other two columns use each model's full vocabulary.
+The all-clips column counts unsupported signs as misses.
+
+The shared signs were allergy, back, breathe, chest, cough, dizzy,
+dont_understand, fever, help, left, leg, medicine, right, stomach, strong,
+throat, vomit, and worse.
+
+PER-SIGN RESULTS WITH EACH MODEL'S FULL VOCABULARY
+
+Entries show the number of correctly classified clips out of three.
+A dash indicates that the checkpoint has no output class for the sign.
+
+Sign                   Test1     Test2     Test3    36 Old    36 New
+allergy                  3/3       3/3       3/3       3/3       3/3
+back                     0/3       0/3       0/3       0/3       0/3
+breathe                  3/3       3/3       3/3       3/3       3/3
+cant                       -         -         -       3/3       3/3
+chest                    0/3       0/3       1/3       1/3       3/3
+cold                       -         -       2/3       1/3       3/3
+cough                    0/3       0/3       0/3       0/3       0/3
+dizzy                    3/3       3/3       3/3       3/3       3/3
+doctor                     -         -       3/3       3/3       3/3
+dont understand          0/3       0/3       0/3       0/3       0/3
+family                     -         -       3/3       3/3       3/3
+fever                    1/3       3/3       3/3       3/3       2/3
+help                     2/3       2/3       2/3       2/3       3/3
+left                     3/3       1/3       0/3       3/3       3/3
+leg                      0/3       0/3       0/3       0/3       0/3
+medicine                 3/3       2/3       2/3       3/3       3/3
+pain                     1/3       3/3         -       2/3       0/3
+right                    3/3       0/3       0/3       0/3       3/3
+stomach                  0/3       0/3       3/3       0/3       0/3
+strong                   3/3       1/3       2/3       2/3       1/3
+throat                   0/3       0/3       0/3       0/3       0/3
+vomit                    0/3       2/3       3/3       0/3       0/3
+want                       -         -       3/3       3/3       3/3
+worse                    3/3       3/3       1/3       0/3       2/3
+
+AARON'S ALLERGY CLIPS
+
+The three allergy files were identified by their filenames and included in
+both overall test sets. The table below gives their top predictions when
+each model used its full vocabulary.
+
+Clip                               Test1            Test2            Test3           36 Old           36 New
+allergy_aaron_001                allergy          allergy          allergy          allergy          allergy
+allergy_aaron_002                allergy          allergy          allergy          allergy          allergy
+allergy_aaron_003                allergy          allergy          allergy          allergy          allergy
+Correct / 3                          3/3              3/3              3/3              3/3              3/3
+
+SCORING AND SCOPE
+
+The current NARM clip scorer sampled at 15 FPS and averaged the model's
+scores over up to eight 30-frame windows before choosing the top label.
+asl_36word_new used MediaPipe Hands complexity 1 as specified by its
+model metadata. The other four checkpoints used complexity 0.
+This evaluation uses clip-level predictions from recorded videos.
+
+Min's manifested recordings were made after the five checkpoints were
+exported. Both Min and Aaron appear in the repository's training footage.
+This evaluation measures performance on clips from two familiar signers.
+
+Prototype files action_3word_noface.h5, action.h5, action.keras,
+action_jetson.h5, and action_jetson_patched.h5 use the three-sign
+prototype vocabulary (hello, thanks, iloveyou). This folder covers zero
+of those signs, so their accuracy is unavailable on this test.
