@@ -47,7 +47,7 @@
   "feature_version": "pose-hands-v2",
   "min_hand_frac": 0.6,
   "stable_n": 8,
-  "threshold": 0.8,
+  "threshold": 0.7,
   "repeat_reset": 15,
   "frame_size": [
     640,

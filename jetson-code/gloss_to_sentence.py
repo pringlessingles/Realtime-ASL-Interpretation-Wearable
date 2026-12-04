@@ -27,7 +27,6 @@ DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2:3b")
 
 # Label -> words as a person would say them.
 SPOKEN = {
-    "cant": "can't",
     "dont_understand": "don't understand",
     "thank_you": "thank you",
     "i_me": "I / me",
@@ -74,24 +73,25 @@ def _messages(glosses: Sequence[str]) -> List[dict]:
     return msgs
 
 
-def _chat_request(
-    messages: List[dict],
+def gloss_to_sentence(
+    glosses: Sequence[str],
     *,
     model: str = DEFAULT_MODEL,
     host: str = DEFAULT_HOST,
     timeout: float = 20.0,
-) -> dict | None:
-    """Use the same model/context for preload and generation; retain failure status."""
+) -> str:
+    """Return a sentence for the glosses, or the plain gloss text if anything goes wrong."""
+    glosses = [g for g in glosses if g and g != "_idle"]
+    if not glosses:
+        return ""
+    fallback = plain_text(glosses)
     body = json.dumps(
         {
             "model": model,
-            "messages": messages,
+            "messages": _messages(glosses),
             "stream": False,
             "keep_alive": "30m",  # keep the model loaded between calls
-            "options": {
-                "temperature": 0, "num_predict": 40,
-                "num_ctx": int(os.environ.get("OLLAMA_NUM_CTX", "2048")),
-            },
+            "options": {"temperature": 0, "num_predict": 40},
         }
     ).encode()
     request = urllib.request.Request(
@@ -99,62 +99,10 @@ def _chat_request(
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.load(response)
-            if not isinstance(result, dict) or result.get("error"):
-                raise ValueError(f"Invalid Ollama response: {result}")
-    except urllib.error.HTTPError as error:
-        # HTTPError is also a URLError. Read its response before the generic handler
-        # so model-loading failures and other server errors retain their explanation.
-        try:
-            detail = error.read(4096).decode("utf-8", errors="replace")
-            try:
-                detail = json.loads(detail).get("error", detail)
-            except (ValueError, AttributeError):
-                pass
-            detail = " ".join(str(detail).split())
-        except (OSError, ValueError):
-            detail = "(could not read error response)"
-        finally:
-            error.close()
-        print(
-            f"[gloss_to_sentence] Ollama HTTP {error.code} at {host}, model={model}: "
-            f"{detail or error.reason}; using plain words.",
-            file=sys.stderr,
-        )
-        return None
+            text = json.load(response)["message"]["content"].strip()
     except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as error:
         print(f"[gloss_to_sentence] Ollama unavailable ({error}); using plain words.", file=sys.stderr)
-        return None
-    return result
-
-
-def preload_ollama(
-    *, model: str = DEFAULT_MODEL, host: str = DEFAULT_HOST, timeout: float = 20.0,
-) -> bool:
-    """An empty chat loads the model without asking it to generate a sentence."""
-    result = _chat_request([], model=model, host=host, timeout=timeout)
-    return result is not None and result.get("done") is True
-
-
-def gloss_to_sentence(
-    glosses: Sequence[str],
-    *, model: str = DEFAULT_MODEL, host: str = DEFAULT_HOST, timeout: float = 20.0,
-) -> str:
-    """Return a sentence for the glosses, or the plain gloss text if anything goes wrong."""
-    glosses = [g for g in glosses if g and g != "_idle"]
-    if not glosses:
-        return ""
-    fallback = plain_text(glosses)
-    result = _chat_request(_messages(glosses), model=model, host=host, timeout=timeout)
-    if result is None:
         return fallback
-    try:
-        text = result["message"]["content"].strip()
-    except (KeyError, TypeError, AttributeError):
-        print("[gloss_to_sentence] Invalid Ollama message; using plain words.", file=sys.stderr)
-        return fallback
-    if text:
-        print("[gloss_to_sentence] Ollama generation completed")
     text = text.splitlines()[0].strip().strip('"') if text else ""
     return text or fallback
 

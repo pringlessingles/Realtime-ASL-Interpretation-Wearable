@@ -59,8 +59,6 @@
 
 static const char *TAG = "p4_h264_stream";
 
-typedef enum { BTN_IDLE, BTN_POSITIONING, BTN_TRANSLATING } btn_state_t;
-
 typedef struct {
   uint32_t index;
   uint32_t len;
@@ -93,8 +91,6 @@ static QueueHandle_t s_encoded_queue;
 static SemaphoreHandle_t s_available_buffers;
 static TaskHandle_t s_stream_task_handle;
 /* Desired button state is separate from cancellation of the current session. */
-static portMUX_TYPE s_stream_state_lock = portMUX_INITIALIZER_UNLOCKED;
-static volatile btn_state_t s_btn_state = BTN_IDLE;
 static volatile bool s_streaming;
 static volatile bool s_stop_requested;
 static volatile bool s_capture_running;
@@ -496,23 +492,12 @@ static esp_err_t video_fb_get(stream_ctx_t *ctx, encoded_frame_t *frame) {
   return ESP_OK;
 }
 
-static void stop_on_video_error(void) {
-  taskENTER_CRITICAL(&s_stream_state_lock);
-  /* A cancelled connection may still be cleaning up after a new press. */
-  if (!s_stop_requested) {
-    s_stop_requested = true;
-    s_streaming = false;
-    s_btn_state = BTN_IDLE;
-  }
-  taskEXIT_CRITICAL(&s_stream_state_lock);
-}
-
 static void video_fb_return(stream_ctx_t *ctx, uint32_t index) {
   if (index >= ctx->encoded_buffer_count ||
       queue_mmap_buffer(ctx->m2m_fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, index) !=
           ESP_OK) {
     ESP_LOGE(TAG, "requeue encoded buffer %" PRIu32 " failed", index);
-    stop_on_video_error();
+    s_stop_requested = true;
     return;
   }
   /* The driver owns this output buffer again; encoding may now use it. */
@@ -659,7 +644,7 @@ static void capture_task(void *arg) {
     }
     if (ret != ESP_OK) {
       ESP_LOGE(TAG, "capture/encode failed");
-      stop_on_video_error();
+      s_stop_requested = true;
       break;
     }
 
@@ -692,7 +677,7 @@ static void run_connection(stream_ctx_t *ctx, int sock) {
   xQueueReset(s_encoded_queue);
   s_encoded_frames = 0;
   if (video_start(ctx) != ESP_OK) {
-    stop_on_video_error();
+    s_stop_requested = true;
     return;
   }
   if (!s_streaming || s_stop_requested) {
@@ -712,8 +697,8 @@ static void run_connection(stream_ctx_t *ctx, int sock) {
   if (xTaskCreate(capture_task, "p4_capture", 4096, ctx, 6, NULL) != pdPASS) {
     ESP_LOGE(TAG, "create capture task failed");
     s_capture_running = false;
-    stop_on_video_error();
     video_stop(ctx);
+    s_stop_requested = true;
     return;
   }
 
@@ -775,17 +760,11 @@ static void stream_task(void *arg) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
-    for (;;) {
+    while (s_streaming) {
       /* Only this task clears cancellation, after the old capture task and
-       * pipeline have completely stopped. A quick fourth press queues a start.
+       * pipeline have completely stopped. A quick third press queues a start.
        */
-      taskENTER_CRITICAL(&s_stream_state_lock);
-      if (!s_streaming) {
-        taskEXIT_CRITICAL(&s_stream_state_lock);
-        break;
-      }
       s_stop_requested = false;
-      taskEXIT_CRITICAL(&s_stream_state_lock);
       int sock = connect_jetson();
       if (sock < 0) {
         if (!s_streaming || s_stop_requested) {
@@ -851,32 +830,16 @@ static void button_task(void *arg) {
     last_toggle = now;
 
     if (level == 0) {
-      int sock = -1;
-      taskENTER_CRITICAL(&s_stream_state_lock);
-      switch (s_btn_state) {
-      case BTN_IDLE:
-        s_btn_state = BTN_TRANSLATING;
+      if (!s_streaming) {
         s_streaming = true;
-        break;
-      case BTN_POSITIONING:
-      case BTN_TRANSLATING:
-        s_btn_state = BTN_IDLE;
+        xTaskNotifyGive(stream_handle);
+      } else {
         s_streaming = false;
         s_stop_requested = true;
-        sock = s_sock;
-        break;
-      }
-      const btn_state_t state = s_btn_state;
-      taskEXIT_CRITICAL(&s_stream_state_lock);
-
-      if (state == BTN_TRANSLATING) {
-        xTaskNotifyGive(stream_handle);
-        ESP_LOGI(TAG, "button: TRANSLATING");
-      } else {
+        int sock = s_sock;
         if (sock >= 0) {
           shutdown(sock, SHUT_RDWR);
         }
-        ESP_LOGI(TAG, "button: IDLE");
       }
     }
   }
@@ -921,11 +884,6 @@ void app_main(void) {
     abort();
   }
 
-#if CONFIG_EXAMPLE_AUTOSTART_STREAM
-  s_btn_state = BTN_TRANSLATING;
-  s_streaming = true;
-#endif
-
   TaskHandle_t stream_handle = NULL;
   if (xTaskCreate(stream_task, "p4_stream", 6144, &s_ctx, 5, &stream_handle) !=
           pdPASS ||
@@ -935,16 +893,11 @@ void app_main(void) {
     abort();
   }
 
-  ESP_LOGI(TAG, "ready: %dx%d@%d H.264 to %s:%d, stream button GPIO %d",
+  ESP_LOGI(TAG, "ready: %dx%d@%d H.264 to %s:%d, toggle button GPIO %d",
            CONFIG_EXAMPLE_FRAME_WIDTH, CONFIG_EXAMPLE_FRAME_HEIGHT,
            CONFIG_EXAMPLE_FRAME_FPS, CONFIG_EXAMPLE_JETSON_IP,
            CONFIG_EXAMPLE_JETSON_PORT, CONFIG_EXAMPLE_STREAM_BUTTON_GPIO);
 
-#if CONFIG_EXAMPLE_AUTOSTART_STREAM
-  xTaskNotifyGive(stream_handle);
-  ESP_LOGI(TAG, "auto-starting camera stream and recognition");
-#else
   ESP_LOGI(TAG, "press GPIO %d button to start streaming",
            CONFIG_EXAMPLE_STREAM_BUTTON_GPIO);
-#endif
 }

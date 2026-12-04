@@ -7,8 +7,9 @@ Start main.py first (see README "PC test"), then run, for example:
 
 The clips are encoded to H.264 (PyAV, libx264), cut to 15 fps like the glasses stream, and sent over
 TCP as [4-byte big-endian length][H.264 access unit], the same framing the ESP32 uses. After the last
-clip the picture is held (someone who stopped signing) for --tail seconds so the sentence worker can see
-the pause. If --viewer is given, /api/state is polled and these are reported:
+clip the picture is held for --tail seconds, then the connection is closed. That is what the glasses
+button does when it stops the stream, and it is what makes main.py send the stored words to Ollama.
+If --viewer is given, /api/state is polled and these are reported:
 
   * when each word was accepted,
   * when the English sentence appeared,
@@ -146,7 +147,10 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=5000)
     ap.add_argument("--viewer", default="", help="viewer URL to poll, e.g. http://127.0.0.1:8000")
     ap.add_argument("--fps", type=float, default=15.0, help="stream frame rate (the glasses send 15)")
-    ap.add_argument("--tail", type=float, default=8.0, help="seconds of resting picture after the last clip")
+    ap.add_argument("--tail", type=float, default=1.0,
+                    help="seconds of resting picture after the last clip, before the button stop")
+    ap.add_argument("--wait", type=float, default=30.0,
+                    help="seconds to wait for the sentence after the button stop")
     ap.add_argument("--take", type=int, default=0, help="which test clip of each word (0, 1, 2 ...)")
     ap.add_argument("--split", default=DEFAULT_SPLIT)
     args = ap.parse_args()
@@ -219,9 +223,16 @@ def main() -> int:
         if i == clip_frames - 1:
             clip_end_at = time.monotonic() - t0
             print(f"[{clip_end_at:6.2f}s] last clip finished; holding the picture for {args.tail:.0f}s")
+    # Closing the connection is what the glasses button does when it stops the stream: main.py
+    # then sends the stored words to Ollama.
     sock.close()
-    time.sleep(0.5)
+    stop_at = time.monotonic() - t0
+    print(f"[{stop_at:6.2f}s] connection closed (button stop)")
     if poller is not None:
+        deadline = time.monotonic() + args.wait
+        while time.monotonic() < deadline and not any(e[1] == "sentence" for e in poller.events):
+            time.sleep(0.2)
+        time.sleep(0.3)
         poller.stop()
         poller.join(timeout=2)
 
@@ -242,12 +253,13 @@ def main() -> int:
         print(f"  last word accepted at     {words[-1][0]:6.2f}s  ({words[-1][0] - clip_end_at:+.2f}s after the clips ended)")
     else:
         print("  no word was accepted")
+    print(f"  button stop (close) at    {stop_at:6.2f}s")
     if sentences and words:
-        print(f"  sentence appeared at      {sentences[-1][0]:6.2f}s  ({sentences[-1][0] - words[-1][0]:+.2f}s after the last word, "
+        print(f"  sentence appeared at      {sentences[-1][0]:6.2f}s  ({sentences[-1][0] - stop_at:+.2f}s after the button stop, "
               f"{sentences[-1][0] - clip_end_at:+.2f}s after the clips ended)")
         print(f"  sentence: {sentences[-1][2]!r}")
     elif words:
-        print("  no sentence appeared (is Ollama running, and was --tail long enough?)")
+        print("  no sentence appeared (is Ollama running, and was --wait long enough?)")
     return 0
 
 

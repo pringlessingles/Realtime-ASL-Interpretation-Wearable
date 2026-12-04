@@ -194,15 +194,6 @@ class ValidateModelTests(unittest.TestCase):
 
 
 class FrameSamplerTests(unittest.TestCase):
-    def test_gpu_memory_growth_enabled_before_model_use(self):
-        from unittest.mock import Mock
-        tf = Mock()
-        tf.config.list_physical_devices.return_value = ["gpu0", "gpu1"]
-        hli.configure_gpu_memory(tf)
-        tf.config.experimental.set_memory_growth.assert_any_call("gpu0", True)
-        tf.config.experimental.set_memory_growth.assert_any_call("gpu1", True)
-        self.assertEqual(tf.config.experimental.set_memory_growth.call_count, 2)
-
     def test_stride_two_keeps_every_other_frame(self):
         s = jetson_main.FrameSampler(2)
         self.assertEqual([s.keep() for _ in range(6)], [True, False, True, False, True, False])
@@ -221,35 +212,6 @@ def features(hand=True, seed=0):
     return kp
 
 
-def good_quality_features():
-    raw = np.zeros(F.FEATURE_DIM, dtype=np.float32)
-    pose = raw[F.POSE_SLICE].reshape(F.POSE_COUNT, 4)
-    pose[[0, 11, 12, 13, 14, 15, 16]] = [0.5, 0.5, 0, 0.9]
-    pose[F.L_SHOULDER, :2] = [0.35, 0.4]
-    pose[F.R_SHOULDER, :2] = [0.65, 0.4]
-    raw[F.HAND_A_SLICE].reshape(F.HAND_COUNT, 3)[:] = [0.5, 0.5, 0.0]
-    return raw
-
-
-class LandmarkQualityTests(unittest.TestCase):
-    def test_upper_body_signer_does_not_need_visible_legs(self):
-        self.assertIsNone(hli.landmark_quality_reason(good_quality_features()))
-
-    def test_shoulder_anchor_must_be_reliable(self):
-        raw = good_quality_features()
-        pose = raw[F.POSE_SLICE].reshape(F.POSE_COUNT, 4)
-        pose[F.L_SHOULDER, 3] = 0.1
-        self.assertEqual(hli.landmark_quality_reason(raw), "Keep both shoulders visible")
-
-    def test_cropped_hand_allows_three_missing_points(self):
-        raw = good_quality_features()
-        hand = raw[F.HAND_A_SLICE].reshape(F.HAND_COUNT, 3)
-        hand[:3, 0] = -0.1
-        self.assertIsNone(hli.landmark_quality_reason(raw))
-        hand[3, 0] = -0.1
-        self.assertEqual(hli.landmark_quality_reason(raw), "Keep a hand fully in view")
-
-
 class FakeDetector:
     def __init__(self, hands=True):
         self.seen_shapes = []
@@ -258,9 +220,6 @@ class FakeDetector:
     def process(self, img):
         self.seen_shapes.append(img.shape)
         return features(hand=self.hands() if callable(self.hands) else self.hands)
-
-    def reset(self):
-        self.seen_shapes.clear()
 
 
 class PushFrameTests(unittest.TestCase):
@@ -277,10 +236,6 @@ class PushFrameTests(unittest.TestCase):
         obj.min_hand_frac = kwargs.get("min_hand_frac", 0.0)
         obj.frame_size = kwargs.get("frame_size")
         obj.predict_fn = kwargs.get("predict_fn")
-        obj.quality_gate = kwargs.get("quality_gate", False)
-        obj.require_current_hand = kwargs.get("require_current_hand", False)
-        obj.strict_confidence = False
-        obj.last_quality_reason = None
         obj._cv2 = None
         if obj.infer_width:
             import cv2
@@ -320,94 +275,6 @@ class PushFrameTests(unittest.TestCase):
         for _ in range(n):
             out.append(infer.push_frame(np.zeros((90, 160, 3), np.uint8)))
         return [o.gloss for o in out if o]
-
-    def test_strict_confidence_needs_a_full_confident_streak(self):
-        infer = self.build()
-        infer.strict_confidence = True
-        infer.threshold = 0.8
-        infer.model = lambda x, training=False: np.array([[0.2, 0.6, 0.2]], np.float32)
-        self.assertEqual(self.feed(infer, 5), [])
-        infer.model = lambda x, training=False: np.array([[0.05, 0.9, 0.05]], np.float32)
-        self.assertEqual(self.feed(infer, 1), [])
-        self.assertEqual(self.feed(infer, 1), ["thanks"])
-
-    def test_current_missing_hands_break_streak_even_with_good_history(self):
-        infer = self.build()
-        infer.strict_confidence = True
-        self.assertEqual(self.feed(infer, 3), [])
-        infer._detector.hands = False
-        self.assertEqual(self.feed(infer, 1), [])
-        infer._detector.hands = True
-        self.assertEqual(self.feed(infer, 1), [])
-        self.assertEqual(self.feed(infer, 1), ["thanks"])
-
-    def test_reset_discards_old_window_and_repeat_suppression(self):
-        infer = self.build()
-        self.assertEqual(self.feed(infer, 4), ["thanks"])
-        infer.reset()
-        self.assertEqual(infer._sequence, [])
-        self.assertEqual(infer._hands, [])
-        self.assertEqual(infer._predictions, [])
-        self.assertIsNone(infer.last_probs)
-        self.assertIsNone(infer.last_keypoints)
-        self.assertEqual(self.feed(infer, 3), [])
-        self.assertEqual(self.feed(infer, 1), ["thanks"])
-
-    def test_quality_gate_rejects_current_bad_pose_before_lstm(self):
-        infer = self.build(quality_gate=True)
-        raw = good_quality_features()
-        infer._detector.process = lambda img: raw
-        self.assertEqual(self.feed(infer, 4), ["thanks"])
-        bad = raw.copy()
-        bad[F.POSE_SLICE].reshape(F.POSE_COUNT, 4)[F.L_SHOULDER, 3] = 0.1
-        infer._detector.process = lambda img: bad
-        calls = []
-        infer.model = lambda *a, **kw: calls.append(1)
-        self.assertEqual(self.feed(infer, 2), [])
-        self.assertEqual(calls, [])
-        self.assertIsNone(infer.last_probs)
-        self.assertEqual(infer.last_quality_reason, "Keep both shoulders visible")
-
-    def test_quality_gate_requires_a_current_hand_independently_of_confidence_mode(self):
-        infer = self.build(quality_gate=True)
-        raw = good_quality_features()
-        infer._detector.process = lambda img: raw
-        self.assertEqual(self.feed(infer, 3), [])
-        raw[F.HANDS_SLICE] = 0
-        self.assertEqual(self.feed(infer, 1), [])
-        self.assertFalse(infer.strict_confidence)
-        self.assertEqual(infer.last_quality_reason, "Keep a hand fully in view")
-        self.assertIsNone(infer.last_probs)
-
-    def test_basic_hand_check_allows_partial_body_and_cropped_fingers(self):
-        infer = self.build(require_current_hand=True)
-        raw = good_quality_features()
-        raw[F.POSE_SLICE] = 0
-        raw[F.HAND_A_SLICE].reshape(F.HAND_COUNT, 3)[:6, 0] = -0.1
-        infer._detector.process = lambda img: raw
-        self.assertEqual(self.feed(infer, 4), ["thanks"])
-        self.assertIsNone(infer.last_quality_reason)
-        self.assertFalse(infer.quality_gate)
-
-    def test_basic_hand_check_blocks_current_absent_hands_with_good_history(self):
-        infer = self.build(require_current_hand=True)
-        raw = good_quality_features()
-        infer._detector.process = lambda img: raw
-        self.assertEqual(self.feed(infer, 3), [])
-        raw[F.HANDS_SLICE] = 0
-        self.assertEqual(self.feed(infer, 1), [])
-        self.assertEqual(infer.last_quality_reason, "No hands detected")
-        self.assertIsNone(infer.last_probs)
-
-    def test_invalid_landmarks_do_not_poison_future_windows(self):
-        infer = self.build(quality_gate=True)
-        raw = good_quality_features()
-        infer._detector.process = lambda img: raw
-        self.feed(infer, 3)
-        raw[0] = float("nan")
-        self.assertEqual(self.feed(infer, 1), [])
-        self.assertEqual(infer._sequence, [])
-        self.assertEqual(infer._hands, [])
 
     def test_same_word_suppressed_without_reset(self):
         infer = self.build(repeat_reset=0)
@@ -603,7 +470,7 @@ class ModelMetaTests(unittest.TestCase):
             s = jetson_main.model_settings(loaded)
             self.assertEqual(s["actions"], ["a", "b"])
             self.assertEqual((s["sequence_length"], s["stable_n"], s["threshold"]), (20, 6, 0.75))
-            self.assertEqual((s["min_hand_frac"], s["frame_stride"], s["frame_size"]), (0.5, 1, (640, 360)))
+            self.assertEqual((s["min_hand_frac"], s["frame_stride"], s["frame_size"]), (0.5, 2, (640, 360)))
             with mock.patch.dict(os.environ, {"THRESHOLD": "0.9", "STABLE_N": "9", "FRAME_SIZE": "0"}):
                 s = jetson_main.model_settings(loaded)
                 self.assertEqual((s["threshold"], s["stable_n"], s["frame_size"]), (0.9, 9, None))

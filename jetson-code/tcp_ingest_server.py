@@ -20,39 +20,13 @@ class PayloadFrame:
 H264Frame = PayloadFrame
 
 
-def _recv_exact(
-    sock: socket.socket, n: int, *, stop: Optional[threading.Event] = None,
-    idle_timeout: float = 10.0,
-) -> bytes:
-    """Keep partially received framing across polling timeouts.
-
-    A timeout is a pause, not an access-unit boundary. Only abandon a partial
-    read when the peer closes, the server stops, or no bytes arrive for the
-    full idle limit. Discarding just the partial read would desynchronize TCP.
-    """
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
     buf = bytearray()
-    last_progress = time.monotonic()
-    warned = False
     while len(buf) < n:
-        if stop is not None and stop.is_set():
-            raise ConnectionError("receiver stopped")
-        try:
-            chunk = sock.recv(n - len(buf))
-        except socket.timeout:
-            idle = time.monotonic() - last_progress
-            if idle >= idle_timeout:
-                raise ConnectionError(
-                    f"no TCP bytes for {idle:.1f}s (read {len(buf)}/{n} bytes); reconnecting"
-                )
-            if idle >= 2.0 and not warned:
-                print(f"[tcp] receive stalled (read {len(buf)}/{n} bytes); waiting for sender")
-                warned = True
-            continue
+        chunk = sock.recv(n - len(buf))
         if not chunk:
             raise ConnectionError("socket closed")
         buf.extend(chunk)
-        last_progress = time.monotonic()
-        warned = False
     return bytes(buf)
 
 
@@ -68,7 +42,6 @@ class TCPIngestServer:
         on_disconnect: Optional[Callable[[int], None]] = None,
         backlog: int = 1,
         max_payload_bytes: int = 8 * 1024 * 1024,
-        idle_timeout: float = 10.0,
     ):
         self.host = host
         self.port = port
@@ -77,9 +50,6 @@ class TCPIngestServer:
         self.on_disconnect = on_disconnect
         self.backlog = backlog
         self.max_payload_bytes = max_payload_bytes
-        if idle_timeout <= 0:
-            raise ValueError("idle_timeout must be positive")
-        self.idle_timeout = idle_timeout
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -105,11 +75,11 @@ class TCPIngestServer:
                     print(f"[tcp] client connected: {addr}")
                     if self.on_connect is not None:
                         self.on_connect(stream_id)
-                    client.settimeout(min(1.0, self.idle_timeout))
+                    client.settimeout(10.0)
                     try:
                         while not self._stop.is_set():
                             try:
-                                header = _recv_exact(client, 4, stop=self._stop, idle_timeout=self.idle_timeout)
+                                header = _recv_exact(client, 4)
                                 (length,) = struct.unpack(">I", header)
                                 if length == 0:
                                     continue
@@ -118,7 +88,7 @@ class TCPIngestServer:
                                         f"payload length {length} exceeds limit "
                                         f"{self.max_payload_bytes}"
                                     )
-                                payload = _recv_exact(client, length, stop=self._stop, idle_timeout=self.idle_timeout)
+                                payload = _recv_exact(client, length)
                                 if self.on_frame:
                                     self.on_frame(
                                         PayloadFrame(
@@ -130,6 +100,8 @@ class TCPIngestServer:
                             except (ConnectionError, OSError) as e:
                                 print(f"[tcp] disconnected: {e}")
                                 break
+                            except socket.timeout:
+                                continue
                     finally:
                         if self.on_disconnect is not None:
                             self.on_disconnect(stream_id)

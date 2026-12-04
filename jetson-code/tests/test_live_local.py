@@ -1,24 +1,11 @@
-"""Webcam sampling and single sign scoring checks; no camera or TensorFlow required."""
+"""Webcam sampling regressions; no camera or TensorFlow required."""
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from live_local import next_sample_deadline, word_result
-
-
-class WordScoringTests(unittest.TestCase):
-    def test_single_target_is_correct(self):
-        self.assertEqual(word_result("pain", ["pain"]), "Correct")
-
-    def test_target_with_extra_or_duplicate_detection(self):
-        self.assertEqual(word_result("need", ["leg", "need"]), "Recognized with extra detections")
-        self.assertEqual(word_result("need", ["need", "need"]), "Recognized with extra detections")
-
-    def test_wrong_sign_and_empty_attempt(self):
-        self.assertEqual(word_result("cant", ["cough"]), "Wrong sign")
-        self.assertEqual(word_result("cant", []), "Missed")
+from live_local import next_sample_deadline
 
 
 class WebcamSamplingTests(unittest.TestCase):

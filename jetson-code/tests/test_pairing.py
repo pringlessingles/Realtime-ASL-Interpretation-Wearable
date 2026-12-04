@@ -191,7 +191,7 @@ class ViewerLockTests(unittest.TestCase):
     def test_second_phone_is_refused_on_every_route(self):
         Client(self.port).get("/")
         stranger = Client(self.port)
-        for path in ("/static/app.js", "/static/app.css", "/api/state", "/api/frame.jpg", "/stream.mjpg"):
+        for path in ("/static/app.js", "/static/app.css", "/api/state", "/stream.mjpg"):
             status, _h, body = stranger.get(path, read=False)
             self.assertEqual(status, 403, path)
         status, _h, _b = stranger.post("/api/clear")
@@ -204,24 +204,6 @@ class ViewerLockTests(unittest.TestCase):
         fake.cookie = "not-the-token"
         self.assertEqual(fake.get("/api/state")[0], 403)
         self.assertEqual(fake.get("/")[0], 403)
-
-    def test_latest_jpeg_returns_sequence_and_skips_unchanged_frames(self):
-        owner = Client(self.port)
-        owner.get("/")
-        for _ in range(100):
-            status, headers, body = owner.get("/api/frame.jpg")
-            if status == 200:
-                break
-            self.assertEqual(status, 204)
-            time.sleep(0.01)
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["content-type"], "image/jpeg")
-        self.assertEqual(headers["cache-control"], "no-store")
-        self.assertTrue(body.startswith(b"\xff\xd8"))
-        seq = headers["x-frame-sequence"]
-        status, _headers, body = owner.get("/api/frame.jpg?after=" + seq)
-        self.assertEqual(status, 204)
-        self.assertEqual(body, b"")
 
     def test_owner_can_use_every_route(self):
         owner = Client(self.port)
