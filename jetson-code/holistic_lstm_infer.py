@@ -249,7 +249,8 @@ class HolisticLSTMInfer:
         parallel: bool = True,
         predict_fn: Optional[Callable[[np.ndarray], object]] = None,
         strict_confidence: bool = False,
-        quality_gate: bool = True,
+        quality_gate: bool = False,
+        require_current_hand: bool = True,
     ) -> None:
         """
         model_complexity: MediaPipe Pose complexity (and Hands too unless hands_complexity is given).
@@ -270,6 +271,8 @@ class HolisticLSTMInfer:
             agreeing window, clearing the streak when either condition fails.
         quality_gate: accept only with reliable shoulders, upper body and an in-frame
             current hand. Uses the existing detector outputs, with no additional inference.
+        require_current_hand: suppress predictions when the current detector output has no
+            hands, independently of the optional full landmark-quality gate.
         """
         self.model = model
         self.predict_fn = predict_fn
@@ -283,6 +286,7 @@ class HolisticLSTMInfer:
         self.min_hand_frac = float(min_hand_frac)
         self.strict_confidence = bool(strict_confidence)
         self.quality_gate = bool(quality_gate)
+        self.require_current_hand = bool(require_current_hand)
         self.last_quality_reason: Optional[str] = None
 
         self._cv2 = None
@@ -381,6 +385,8 @@ class HolisticLSTMInfer:
         self.last_quality_reason = (
             landmark_quality_reason(keypoints) if self.quality_gate else None
         )
+        if self.last_quality_reason is None and self.require_current_hand and not F.hands_present(keypoints):
+            self.last_quality_reason = "No hands detected"
         if self.last_quality_reason == "Invalid landmarks":
             self._sequence.clear()
             self._hands.clear()
@@ -404,7 +410,7 @@ class HolisticLSTMInfer:
         if (
             not self._hands_ok()
             or self.last_quality_reason is not None
-            or ((self.quality_gate or self.strict_confidence) and not self._hands[-1])
+            or ((self.quality_gate or self.strict_confidence or self.require_current_hand) and not self._hands[-1])
         ):
             self._predictions = []
             self.last_probs = None

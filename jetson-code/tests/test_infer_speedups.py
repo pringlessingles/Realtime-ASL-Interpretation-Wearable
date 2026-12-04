@@ -278,6 +278,7 @@ class PushFrameTests(unittest.TestCase):
         obj.frame_size = kwargs.get("frame_size")
         obj.predict_fn = kwargs.get("predict_fn")
         obj.quality_gate = kwargs.get("quality_gate", False)
+        obj.require_current_hand = kwargs.get("require_current_hand", False)
         obj.strict_confidence = False
         obj.last_quality_reason = None
         obj._cv2 = None
@@ -376,6 +377,26 @@ class PushFrameTests(unittest.TestCase):
         self.assertEqual(self.feed(infer, 1), [])
         self.assertFalse(infer.strict_confidence)
         self.assertEqual(infer.last_quality_reason, "Keep a hand fully in view")
+        self.assertIsNone(infer.last_probs)
+
+    def test_basic_hand_check_allows_partial_body_and_cropped_fingers(self):
+        infer = self.build(require_current_hand=True)
+        raw = good_quality_features()
+        raw[F.POSE_SLICE] = 0
+        raw[F.HAND_A_SLICE].reshape(F.HAND_COUNT, 3)[:6, 0] = -0.1
+        infer._detector.process = lambda img: raw
+        self.assertEqual(self.feed(infer, 4), ["thanks"])
+        self.assertIsNone(infer.last_quality_reason)
+        self.assertFalse(infer.quality_gate)
+
+    def test_basic_hand_check_blocks_current_absent_hands_with_good_history(self):
+        infer = self.build(require_current_hand=True)
+        raw = good_quality_features()
+        infer._detector.process = lambda img: raw
+        self.assertEqual(self.feed(infer, 3), [])
+        raw[F.HANDS_SLICE] = 0
+        self.assertEqual(self.feed(infer, 1), [])
+        self.assertEqual(infer.last_quality_reason, "No hands detected")
         self.assertIsNone(infer.last_probs)
 
     def test_invalid_landmarks_do_not_poison_future_windows(self):

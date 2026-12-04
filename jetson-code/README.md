@@ -229,13 +229,13 @@ The browser also hides raw guesses below 80%; these guesses still precede stabil
 Deployment defaults to `STRICT_CONFIDENCE=0`, matching the laptop's original
 acceptance rule: eight agreeing winners and threshold confidence on the final window.
 Set `STRICT_CONFIDENCE=1` to require confidence on every window.
-The shared inference class now checks current landmark quality independently of strict confidence.
-Both shoulders must be reliable and in frame, at least five upper-body landmarks visible,
-and at least 18 points of one detected hand in frame. Legs need not be visible.
-Only usable detections count toward the historical hand fraction. Rejected frames clear the
-agreement streak but preserve the existing window through brief dropouts.
-The preview shows the reason when framing blocks recognition. `QUALITY_GATE=0` disables the
-gate in `main.py` for diagnosis. The laptop demo on this branch uses the same gate by default.
+Both live entry points default to a basic current-hand check. A currently detected
+hand is required, but cropped fingers or a partially visible torso do not block prediction.
+`REQUIRE_CURRENT_HAND=0` disables this check in `main.py` for diagnosis.
+The stricter `QUALITY_GATE=1` is optional and defaults off. It requires reliable shoulders,
+five visible upper-body landmarks and 18 in-frame points of one hand.
+Rejected frames clear the agreement streak but preserve the existing window through brief dropouts.
+The preview shows the reason when a check blocks recognition.
 Tracking and recognition history reset when the stream changes or successive
 processed source frames are more than `INFER_MAX_GAP_SEC=1.0` seconds apart.
 Each reset needs a fresh 30-frame window before recognition resumes.

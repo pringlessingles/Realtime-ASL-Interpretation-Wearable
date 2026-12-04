@@ -480,7 +480,8 @@ def main() -> None:
         parallel=env_bool("PARALLEL_MEDIAPIPE", True),
         predict_fn=fast_predict,
         strict_confidence=settings["strict_confidence"],
-        quality_gate=env_bool("QUALITY_GATE", True),
+        quality_gate=env_bool("QUALITY_GATE", False),
+        require_current_hand=env_bool("REQUIRE_CURRENT_HAND", True),
     )
     print(
         f"[main] model={model_path} settings from "
@@ -493,7 +494,7 @@ def main() -> None:
         f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']} "
         f"hands_complexity={settings['hands_complexity']} repeat_reset={settings['repeat_reset']}"
         f" strict_confidence={settings['strict_confidence']} sample_fps={settings['sample_fps']} "
-        f"quality_gate={infer.quality_gate}"
+        f"quality_gate={infer.quality_gate} require_current_hand={infer.require_current_hand}"
     )
     if payload_format == "jpeg":
         from decode_jpeg import JpegPayloadDecoder
