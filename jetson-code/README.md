@@ -292,29 +292,12 @@ OLLAMA_HOST_URL=http://127.0.0.1:11434 \
 python3 main.py
 ```
 
-### Glasses button: three presses
+### Glasses button
 
-| Press | Glasses | Jetson | Web viewer |
-|---|---|---|---|
-| 1 | connect and stream video | MediaPipe overlay, ASL classification off | "Camera on, model off" |
-| 2 | send the control frame `ASLCTL START` on the same connection | model on for frames received after it | "Translating" |
-| 3 | close the connection | send the stored words to Ollama | "Writing the sentence...", then the sentence |
-
-The next press starts over at press 1. The control frame uses the normal framing:
-`[len:u32be]["ASLCTL START"]` (length 12). After a dropped connection, a new connection starts in
-positioning, so the glasses resend `ASLCTL START` if they were on press 2.
-
-Rebuild and flash `esp32-p4` in H.264 TCP mode for the three-press firmware.
-By default the firmware waits for the first press on the external GPIO2 button.
-With autostart enabled, it enters positioning at startup. Only the sender task
-writes video and control messages to the socket.
-Set `PREVIEW_HTTP=1 PREVIEW_LANDMARKS=1 INFER_ON_CONNECT=0 SENTENCE_LLM=1` for the full flow.
-The ASL weights are preloaded at application startup, but positioning runs only MediaPipe:
-no ASL prediction, recognition window, or stored words are produced before press 2.
-
-Glasses firmware that does not send `ASLCTL START` yet never turns the model on. For that firmware set
-`INFER_ON_CONNECT=1`, which runs the model from the moment the stream connects (the old two-press behavior).
-`tools/pc_replay.py` acts out the cycle: `--position` seconds of video only, then `ASLCTL START`, then the clips.
+The ESP32 waits at startup. Press the external GPIO2 button to start the H.264 stream
+and run ASL recognition on the Jetson. Press it again to close the connection and finish
+the sentence. When Ollama is enabled, the Jetson sends the stored words to Ollama on disconnect.
+The next press starts a new stream.
 
 Run with Ollama writing the sentence (on the Nano host, start Ollama instead of stopping it):
 
@@ -482,7 +465,7 @@ Runtime inference does not require WAN. **Provisioning** the Jetson/container (D
 - **`TCP_IDLE_TIMEOUT_SEC`** (default `10`) — reconnect after this many seconds without receiving any bytes; partial headers and payloads survive shorter pauses. A `[tcp] receive stalled` warning identifies the byte position where input paused. This does not repair a stalled camera or Wi-Fi link.
 - **`PREVIEW_HTTP`** (default `0`) — if `1`, start a local MJPEG preview server (browser view of the decoded stream)
 - **`PREVIEW_PORT`** (default `8000`) — port for the MJPEG preview server
-- **`PREVIEW_MAX_SENTENCE`** (default `5`) — max number of gloss tokens shown in the preview “sentence” bar
+- **`PREVIEW_MAX_SENTENCE`** (default `12`) — max number of recognized words stored for the preview and sentence generation
 - **`PREVIEW_FPS`** (default `15`) — maximum preview JPEG encoding rate; the web viewer requests up to 15 images per second, one at a time
 - **`PREVIEW_WIDTH`** (default `640`) — preview width in pixels; frames are shrunk before color conversion and JPEG encoding (`0` keeps the decoded size)
 - **`PREVIEW_JPEG_QUALITY`** (default `75`) — preview JPEG quality

@@ -11,14 +11,13 @@ import subprocess
 import tempfile
 import unittest
 
-from test_jetson_stream_control import BUTTON_STATE_HARNESS, firmware_function
+from test_jetson_stream_control import firmware_function
 
 
 HARNESS = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-""" + BUTTON_STATE_HARNESS + r"""
 
 typedef int esp_err_t;
 typedef struct { uint32_t index, len; int64_t encoded_us; } encoded_frame_t;
@@ -31,7 +30,7 @@ typedef struct { int m2m_fd; uint32_t encoded_buffer_count; } stream_ctx_t;
 #define pdMS_TO_TICKS(ms) (ms)
 #define ESP_LOGE(...) ((void)0)
 
-static volatile bool s_capture_running;
+static volatile bool s_stop_requested, s_capture_running;
 static volatile uint32_t s_encoded_frames;
 static int s_encoded_queue, s_available_buffers, s_stream_task_handle;
 static unsigned credits, queued, encoded, waits, notifications, deletions;
@@ -122,18 +121,8 @@ int main(void) {
   driver_queued[0] = driver_queued[1] = false;
   fail_requeue = true;
   s_stop_requested = false;
-  s_btn_state = BTN_TRANSLATING;
-  s_streaming = true;
   video_fb_return(&context, 0);
   assert(credits == 0 && s_stop_requested && !driver_queued[0]);
-  assert(!s_streaming && s_btn_state == BTN_IDLE);
-
-  /* The fourth press can request a restart while cancelled video drains. */
-  s_btn_state = BTN_POSITIONING;
-  s_streaming = true;
-  video_fb_return(&context, 0);
-  assert(credits == 0 && s_stop_requested && !driver_queued[0]);
-  assert(s_streaming && s_btn_state == BTN_POSITIONING);
   return 0;
 }
 """
@@ -141,8 +130,7 @@ int main(void) {
 
 def run_harness(source):
     actual_functions = "\n".join(
-        firmware_function(source, name)
-        for name in ("stop_on_video_error", "video_fb_return", "capture_task")
+        firmware_function(source, name) for name in ("video_fb_return", "capture_task")
     )
     with tempfile.TemporaryDirectory() as directory:
         harness = Path(directory) / "backpressure.c"

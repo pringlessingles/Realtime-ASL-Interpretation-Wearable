@@ -27,57 +27,6 @@ def env_float(name: str, default: float) -> float:
     return float(value) if value else default
 
 
-# The glasses send a control message as an ordinary [len:u32be][payload] frame on the same TCP
-# connection as the video. An H.264 access unit starts with 00 00 00 01 and a JPEG with FF D8, so
-# a payload starting with this text can never be mistaken for a video frame.
-CONTROL_PREFIX = b"ASLCTL "
-
-
-def parse_control(payload: bytes) -> Optional[str]:
-    """Return the command of a control frame ("START"), or None for a video frame."""
-    if not payload.startswith(CONTROL_PREFIX) or len(payload) > 64:
-        return None
-    return payload[len(CONTROL_PREFIX):].strip(b" \r\n\0").decode("ascii", "replace").upper()
-
-
-class InferenceGate:
-    """Decides which received frames go to the model: the glasses button's three-press cycle.
-
-    Press 1 opens the camera connection. Video only, so the signer can get into frame.
-    Press 2 sends the control frame b"ASLCTL START". Frames received after it go to the model.
-    Press 3 closes the connection. The stored words go to the sentence step (Ollama).
-    always_on=True (INFER_ON_CONNECT=1) runs the model from the moment the stream connects,
-    for glasses firmware that does not send the control frame yet.
-    """
-
-    def __init__(self, always_on: bool = False) -> None:
-        self.always_on = always_on
-        self._lock = threading.Lock()
-        self._stream_id: Optional[int] = None
-        self._since = 0.0
-
-    def start(self, stream_id: int, received_ts: float) -> bool:
-        """Turn the model on for this stream. False if it was already on."""
-        with self._lock:
-            if self._stream_id == stream_id:
-                return False
-            self._stream_id, self._since = stream_id, received_ts
-            return True
-
-    def is_on(self, stream_id: int) -> bool:
-        if self.always_on:
-            return True
-        with self._lock:
-            return self._stream_id == stream_id
-
-    def allows(self, stream_id: int, received_ts: float) -> bool:
-        """Frames already queued when START arrived are still positioning video."""
-        if self.always_on:
-            return True
-        with self._lock:
-            return self._stream_id == stream_id and received_ts >= self._since
-
-
 class FrameSampler:
     """Keep every Nth decoded frame.
 
@@ -186,24 +135,9 @@ class LatestState:
     infer_fps: float = 0.0
     last_gloss_ts: float = 0.0
     gloss_seq: int = 0  # bumped on every new gloss or clear, so a worker can tell the list changed
-    # Button cycle shown by the web viewer: idle -> positioning (press 1) -> translating (press 2)
-    # -> interpreting (press 3, while Ollama writes the sentence) -> idle.
-    phase: str = "idle"
-
-    def set_phase(self, phase: str) -> None:
-        with self._lock:
-            self.phase = phase
-            self.version += 1
-
-    def end_interpreting(self) -> None:
-        """The sentence step is done. Leaves a newer phase (the next press) alone."""
-        with self._lock:
-            if self.phase == "interpreting":
-                self.phase = "idle"
-                self.version += 1
 
     def clear_candidate(self) -> None:
-        """Forget the last stream's guess and skeleton, so positioning shows no stale word."""
+        """Clear the previous stream's prediction and overlay for a new connection."""
         with self._lock:
             self.latest_probs = None
             self.latest_quality_reason = None
@@ -323,7 +257,6 @@ class LatestState:
                 "quality_reason": self.latest_quality_reason,
                 "has_frame": self.latest_frame_rgb is not None and time.monotonic() - self.latest_frame_ts < 2.0,
                 "fps": round(self.infer_fps, 1),
-                "phase": self.phase,
             }
 
     def preview_snapshot(self) -> tuple:
@@ -361,7 +294,6 @@ class DecodedWorkFrame:
     received_ts: float
     stream_id: int = 0
     decoded_ts: float = field(default_factory=time.monotonic)
-    classify: bool = True
 
 
 @dataclass
@@ -493,11 +425,9 @@ def start_sentence_worker(latest: LatestState, jobs: "queue.Queue") -> None:
                 print(f"[sentence] failed: {exc!r}")
             print(f"[sentence] {' '.join(glosses)} -> {text}")
             latest.set_english(text, seq)
-            if jobs.empty():
-                latest.end_interpreting()
 
     threading.Thread(target=work, name="sentence-llm", daemon=True).start()
-    print("[sentence] worker on; the third button press (stream stop) sends the stored words")
+    print("[sentence] stream stop sends the stored words")
 
 
 def main() -> None:
@@ -639,26 +569,7 @@ def main() -> None:
             print(f"[preview] disabled (failed to start): {exc!r}")
             preview_http = False
 
-    # Press 1 streams video only; the control frame from press 2 turns the model on.
-    gate = InferenceGate(always_on=env_bool("INFER_ON_CONNECT", False))
-    print(
-        "[button] model runs from stream start (INFER_ON_CONNECT=1)" if gate.always_on
-        else "[button] press 1: video only, press 2: model on, press 3: stop and write the sentence"
-    )
-
-    def on_control(frame: PayloadFrame, command: str) -> None:
-        if command == "START":
-            if gate.start(frame.stream_id, frame.received_ts):
-                latest.set_phase("translating")
-                print(f"[button] stream {frame.stream_id}: model on")
-        else:
-            print(f"[button] ignored unknown control command {command!r}")
-
     def on_payload(frame: PayloadFrame) -> None:
-        command = parse_control(frame.payload)
-        if command is not None:
-            on_control(frame, command)
-            return
         stats.add("payloads")
         stats.add("payload_bytes", len(frame.payload))
         if payload_format == "h264":
@@ -689,16 +600,12 @@ def main() -> None:
                 if preview_http:
                     # Show every decoded frame; do not wait for inference.
                     latest.update_frame_rgb(decoded.rgb, stream_id=payload.stream_id)
-                classify = gate.allows(payload.stream_id, payload.received_ts)
-                if not classify and not (preview_http and preview_landmarks):
-                    continue
                 if not sampler.keep():
                     continue  # skipped by FRAME_STRIDE; the model only sees every Nth frame
                 work = DecodedWorkFrame(
                     rgb=decoded.rgb,
                     received_ts=payload.received_ts,
                     stream_id=payload.stream_id,
-                    classify=classify,
                 )
                 if put_latest(decoded_q, work):
                     stats.add("decoded_drops")
@@ -709,10 +616,8 @@ def main() -> None:
         daemon=True,
     ).start()
 
-    # The glasses button opens the camera connection (press 1), turns the model on with a control
-    # frame (press 2) and closes the connection (press 3). Stop sends the stored words to Ollama;
-    # start drops any words that were never sent. finish_stream holds the id of a
-    # stream that has stopped and still needs its words sent.
+    # The glasses button opens and closes the camera connection. Stop sends the stored words
+    # to Ollama. finish_stream holds the id of a stream that still needs its words sent.
     sentence_jobs: "queue.Queue" = queue.Queue()
     finish_lock = threading.Lock()
     finish_stream: dict = {"id": None}
@@ -723,20 +628,16 @@ def main() -> None:
         if not finishing:
             latest.drop_unsent_glosses()
         latest.clear_candidate()
-        latest.set_phase("translating" if gate.always_on else "positioning")
         print(f"[sentence] stream {stream_id} started")
 
     def on_stream_disconnect(stream_id: int) -> None:
         with finish_lock:
             finish_stream["id"] = stream_id
-        # Only a stream that reached press 2 can have words to interpret.
-        latest.set_phase("interpreting" if gate.is_on(stream_id) else "idle")
         print(f"[sentence] stream {stream_id} stopped")
 
     def finish_stopped_stream() -> None:
         pending = latest.take_glosses()
         if pending is None:
-            latest.end_interpreting()
             print("[sentence] stream ended with no stored words")
             return
         if env_bool("SENTENCE_LLM", True):
@@ -744,7 +645,6 @@ def main() -> None:
         else:
             seq, glosses = pending
             latest.set_english(" ".join(glosses), seq)
-            latest.end_interpreting()
         print(f"[sentence] sending {' '.join(pending[1])}")
 
     server = TCPIngestServer(
@@ -830,7 +730,7 @@ def main() -> None:
             # Decode-completion times can bunch together after network jitter.
             # Process each surviving frame instead of sampling those arrival times.
             try:
-                prediction = infer.push_frame(work.rgb, classify=work.classify)
+                prediction = infer.push_frame(work.rgb)
             except Exception as exc:
                 print(f"[infer] frame failed: {exc!r}")
                 continue
