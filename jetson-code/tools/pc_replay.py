@@ -6,9 +6,7 @@ Start main.py first (see README "PC test"), then run, for example:
     python tools/pc_replay.py doctor want water --viewer http://127.0.0.1:8000
 
 The clips are encoded to H.264 (PyAV, libx264), cut to 15 fps like the glasses stream, and sent over
-TCP as [4-byte big-endian length][H.264 access unit], the same framing the ESP32 uses. Like the glasses
-button cycle, the first frame is held for --position seconds (video only), then the control frame
-"ASLCTL START" turns the model on and the clips play; closing the socket is the third press. After the last
+TCP as [4-byte big-endian length][H.264 access unit], the same framing the ESP32 uses. After the last
 clip the picture is held (someone who stopped signing) for --tail seconds so the sentence worker can see
 the pause. If --viewer is given, /api/state is polled and these are reported:
 
@@ -149,9 +147,6 @@ def main() -> int:
     ap.add_argument("--viewer", default="", help="viewer URL to poll, e.g. http://127.0.0.1:8000")
     ap.add_argument("--fps", type=float, default=15.0, help="stream frame rate (the glasses send 15)")
     ap.add_argument("--tail", type=float, default=8.0, help="seconds of resting picture after the last clip")
-    ap.add_argument("--position", type=float, default=2.0,
-                    help="seconds of video-only positioning (button press 1) before the START "
-                         "control frame (press 2); the clips play after it")
     ap.add_argument("--take", type=int, default=0, help="which test clip of each word (0, 1, 2 ...)")
     ap.add_argument("--split", default=DEFAULT_SPLIT)
     args = ap.parse_args()
@@ -175,8 +170,6 @@ def main() -> int:
     h, w = all_frames[0].shape[:2]
     tail_frames = int(args.tail * args.fps)
     all_frames.extend([all_frames[-1]] * tail_frames)
-    position_frames = max(int(args.position * args.fps), 0)
-    all_frames[:0] = [all_frames[0]] * position_frames
     clip_frames = len(all_frames) - tail_frames
 
     ctx = av.CodecContext.create("libx264", "w")
@@ -217,11 +210,6 @@ def main() -> int:
         delay = due - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        if i == position_frames:
-            # Button press 2: the same framing as video, so it stays in order with the frames.
-            control = b"ASLCTL START"
-            sock.sendall(struct.pack(">I", len(control)) + control)
-            print(f"[{time.monotonic() - t0:6.2f}s] sent START (model on) after {args.position:g}s of positioning")
         frame = av.VideoFrame.from_ndarray(rgb, format="rgb24").reformat(format="yuv420p")
         frame.pts = i
         for pkt in ctx.encode(frame):
