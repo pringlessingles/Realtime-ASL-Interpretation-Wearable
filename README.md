@@ -27,7 +27,7 @@ NARM is a prototype for camera-equipped glasses that help bridge communication b
 - A supplied model for **hello**, **thanks**, and **iloveyou**. Its [metadata](jetson-code/models/model_meta.json) specifies 258 features per frame and a 20-frame window.
 - Confidence, stability, and hand-presence checks before reporting a recognized sign.
 - Terminal predictions and an optional browser preview with video, landmarks, probabilities, and recent recognized words.
-- BOOT-button control to start and stop streaming after Wi-Fi connects.
+- External button on GPIO2 to start and stop streaming after Wi-Fi connects.
 
 The current firmware targets **1920x1080 capture output at 15 FPS**. This is a configuration target, not a measured guarantee of video throughput or recognition speed. The sensor stays in its native 1080p30 mode and the driver delivers every other frame.
 
@@ -67,7 +67,7 @@ The main components are in [esp32-p4/](esp32-p4/), [jetson-code/](jetson-code/),
 
 | Area | Requirement |
 | --- | --- |
-| Camera hardware | Waveshare ESP32-P4-WIFI6 with its ESP32-C6 coprocessor, OV5647 camera and MIPI-CSI ribbon, suitable power supply, and USB data cable for flashing/monitoring |
+| Camera hardware | Waveshare ESP32-P4-WIFI6 with its ESP32-C6 coprocessor, OV5647 camera and MIPI-CSI ribbon, normally open momentary switch, suitable power supply, and USB data cable for flashing/monitoring |
 | Inference hardware | Jetson Orin Nano Super, as documented by the current [Jetson setup](jetson-code/README.md); the exact installed JetPack 6 minor release still needs to be recorded |
 | Local networking | A shared 2.4 GHz Wi-Fi network or Jetson-hosted hotspot; NetworkManager is needed for the optional hotspot commands |
 | Firmware toolchain | ESP-IDF **5.4.4** (the version used by CI), Git, CMake, and the tools installed by ESP-IDF |
@@ -131,7 +131,7 @@ In `menuconfig`:
 2. Under **Camera Streaming Configuration -> Streaming mode**, select **Send H.264 over TCP to Jetson**.
 3. Set the Jetson IP to its actual address on that network and the TCP port to match the receiver.
 4. Use capture dimensions **1920x1080** and capture output **15 FPS**.
-5. Keep stream toggle GPIO **35** for the onboard BOOT button.
+5. Set **Stream toggle button GPIO** to **2** for the external button. Existing `sdkconfig` files may still use the previous pin.
 6. Preserve the checked-in Waveshare camera, ESP32-C6 SDIO, flash, and PSRAM settings.
 
 ```bash
@@ -246,6 +246,8 @@ python3 main.py
 
 ### 2. Flash and start the ESP32-P4
 
+With the board powered off, wire a normally open momentary switch between the header pin labeled `2` and `GND`. The firmware enables the internal pull-up, so pressing the button pulls GPIO2 low. [Waveshare board schematic, page 2](https://files.waveshare.com/wiki/ESP32-P4-WIFI6/ESP32-P4-WIFI6-datasheet.pdf#page=2)
+
 Connect the camera to the board's MIPI-CSI connector and the board to the development computer with a USB data cable. In the ESP-IDF terminal:
 
 ```bash
@@ -255,9 +257,9 @@ read -r -p "ESP32 serial port: " ESP32_PORT
 idf.py -p "$ESP32_PORT" flash monitor
 ```
 
-Use the actual serial port, such as a Linux `/dev/ttyACM*` device or Windows `COM*` port. Keep BOOT released during power-up or reset.
+Use the actual serial port, such as a Linux `/dev/ttyACM*` device or Windows `COM*` port.
 
-Once Wi-Fi connects and the firmware prints `ready`, press BOOT to start streaming. Press it again to stop streaming and close the connection. Each subsequent press toggles the stream.
+Once Wi-Fi connects and the firmware prints `ready`, press the external button to start streaming. Press it again to stop streaming and close the connection. Each subsequent press toggles the stream.
 
 For an already flashed board, power/reset it and use `idf.py -p "$ESP32_PORT" monitor` to view logs. Exit the ESP-IDF monitor with **Ctrl+]**.
 
@@ -267,13 +269,13 @@ For an already flashed board, power/reset it and use `idf.py -p "$ESP32_PORT" mo
 2. Keep the signer's upper body and hands visible in the camera image.
 3. Perform a supported sign: **hello**, **thanks**, or **iloveyou**.
 4. Observe the predicted label in the Jetson terminal and recent-word preview. Reporting starts only after the input window, confidence, hand-presence, and stability checks are satisfied.
-5. Stop and restart the stream with BOOT to check reconnect behavior. Stop the receiver with **Ctrl+C** when finished.
+5. Stop and restart the stream with the external button to check reconnect behavior. Stop the receiver with **Ctrl+C** when finished.
 
 Expected log formats below are illustrative, not benchmark measurements:
 
 ```text
 ESP32:
-press GPIO 35 button to start streaming
+press GPIO 2 button to start streaming
 connected to Jetson at <receiver-ip>:<tcp-port>
 video started
 stats: encoded=... sent=... fps=... bitrate=... queue=... age=...ms
@@ -326,7 +328,7 @@ cd "$HOME/group-project-team-narm/esp32-p4"
 idf.py build
 ```
 
-For physical validation, follow **Running the Prototype**, demonstrate each supported sign, check BOOT stop/restart, and record measured video/inference rates and observed failures. Keep held-out signer testing separate from training results.
+For physical validation, follow **Running the Prototype**, demonstrate each supported sign, check that the external button stops and restarts the stream, and record measured video/inference rates and observed failures. Keep held-out signer testing separate from training results.
 
 The [CI workflow](.github/workflows/ci.yml) checks formatting, firmware compilation, and selected host sanity tests. In the [published run reviewed on October 25, 2026](https://github.com/SJSU-CMPE-195/group-project-team-narm/actions/runs/40251556397), formatting and firmware compilation passed, but the slow-TCP-receiver sanity step failed. That Linux CI failure remains to be investigated; passing local checks alone do not resolve it.
 

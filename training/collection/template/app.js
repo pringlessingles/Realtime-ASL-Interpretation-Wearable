@@ -12,6 +12,7 @@
 // Frames are always saved UNMIRRORED. MIRROR_PREVIEW only changes the live preview.
 (async () => {
   const CFG = __CFG__;
+  const idle = CFG.word === '_idle';
   const FPS = CFG.fps;
   const N = CFG.numFrames;
   const W = CFG.width;
@@ -254,7 +255,8 @@
 
   async function flashAndCountdown(takeNo, saved) {
     ui.banner = { text: CFG.wordDisplay, sub: `${note}take ${takeNo} of ${CFG.target}  -  get ready` };
-    say(note + 'Get ready to sign: ' + CFG.wordDisplay, note.startsWith('Saved') ? '#81c995' : undefined);
+    const prompt = idle ? 'Get ready to rest.' : 'Get ready to sign: ' + CFG.wordDisplay;
+    say(note + prompt, note.startsWith('Saved') ? '#81c995' : undefined);
     note = '';
     await sleep(CFG.flashMs);
     ui.banner = null;
@@ -271,7 +273,7 @@
     const stamps = [];
     const pres = [];
     ui.rec = { n: 0 };
-    say('Recording - sign now!');
+    say(idle ? 'Recording - stay at rest.' : 'Recording - sign now!');
     const t0 = performance.now();
     for (let i = 0; i < N; i++) {
       if (S.stop) {
@@ -318,11 +320,11 @@
   }
 
   function describeQA(qa, meta) {
-    const lines = [];
-    lines.push(
-      'Watch the replay: your head and <b>both hands</b> should stay in frame for the whole sign, ' +
-        'and you should sign once. If not, click Bad - retry.'
-    );
+    const reviewPrompt = idle
+      ? 'Watch the replay. Your head and <b>upper body</b> should stay in frame while you rest. Retry if needed.'
+      : 'Watch the replay: your head and <b>both hands</b> should stay in frame for the whole sign, ' +
+        'and you should sign once. If not, click Bad - retry.';
+    const lines = [reviewPrompt];
     const bits = [`${qa.measured_fps.toFixed(1)} fps measured`];
     if (meta.dup_frames >= 0) bits.push(`${meta.dup_frames} repeated frames`);
     if (meta.camera_fps) bits.push(`camera reports ${Math.round(meta.camera_fps)} fps`);

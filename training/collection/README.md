@@ -1,6 +1,6 @@
 # Colab ASL data collection notebooks (video only)
 
-One Google Colab notebook per word. Each records takes from your laptop webcam in the browser,
+One Google Colab notebook per word, plus a notebook for idle positions. Each records takes from your laptop webcam in the browser,
 lets you replay each take and mark it Good or Bad, and saves the approved takes as video clips.
 
 The notebooks only record video. **Keypoints are not extracted here**: they are extracted later, from
@@ -33,6 +33,14 @@ each notebook and follow the recording steps below. The notebooks save the clips
 `MyDrive/NARM_additional_signs/`. Run **3. Summary** in each notebook to check the count or download a zip.
 
 To regenerate this set, run `python make_notebooks.py --narm-only` from `training/collection/`.
+
+## Record idle positions
+
+Open [record_idle.ipynb](narm_only_notebooks/record_idle.ipynb) in Colab. It records 45 approved 3-second
+clips at 30 FPS and 640 × 360. Keep your head and upper body in frame, and vary your resting position between
+takes. The clips are labeled `_idle` and saved in `MyDrive/NARM_additional_signs/_idle/`.
+
+To regenerate the notebook, run `python make_notebooks.py --idle` from `training/collection/`.
 
 ## Before you record: check your hands
 

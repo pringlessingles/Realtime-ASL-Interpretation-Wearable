@@ -40,7 +40,7 @@ typedef struct {
 #define CONFIG_EXAMPLE_RECONNECT_DELAY_MS 1000
 #define CONFIG_EXAMPLE_JETSON_IP "10.42.0.1"
 #define CONFIG_EXAMPLE_JETSON_PORT 5000
-#define CONFIG_EXAMPLE_STREAM_BUTTON_GPIO 35
+#define CONFIG_EXAMPLE_STREAM_BUTTON_GPIO 2
 #define BUTTON_DEBOUNCE_MS 200
 #define GPIO_IS_VALID_GPIO(pin) ((pin) >= 0 && (pin) < 55)
 #define GPIO_MODE_INPUT 0
@@ -92,12 +92,12 @@ static void vTaskDelay(unsigned delay) {
 }
 static TickType_t xTaskGetTickCount(void) { return ticks; }
 static int gpio_config(const gpio_config_t *config) {
-  assert(config->pin_bit_mask == (1ULL << 35));
+  assert(config->pin_bit_mask == (1ULL << 2));
   assert(config->pull_up_en == GPIO_PULLUP_ENABLE);
   return 0;
 }
 static int gpio_get_level(int gpio) {
-  (void)gpio;
+  assert(gpio == 2);
   /* Three active-low presses, with enough release time for debouncing. */
   return (ticks >= 250 && ticks < 300) ||
          (ticks >= 550 && ticks < 600) ||

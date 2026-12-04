@@ -13,6 +13,7 @@ Usage (run from anywhere):
     python make_notebooks.py --words back,pain    # a few
     python make_notebooks.py --all                # every word in WORDS
     python make_notebooks.py --narm-only          # three takes per remaining benchmark sign
+    python make_notebooks.py --idle               # 45 takes for the idle class
     python make_notebooks.py --word back --out /tmp/x   # custom output folder
 
 Output goes to  training/collection/notebooks/collect_<word>.ipynb  by default.
@@ -30,6 +31,7 @@ TEMPLATE_DIR = os.path.join(HERE, "template")
 DEFAULT_OUT = os.path.join(HERE, "notebooks")
 NARM_ONLY_OUT = os.path.join(HERE, "narm_only_notebooks")
 NARM_MODEL_META = os.path.join(HERE, "..", "..", "jetson-code", "models", "asl_36word_new", "model_meta.json")
+IDLE_WORD = "_idle"
 
 # The signs already covered by the Kaggle comparison in docs/ASL_Benchmark.md.
 COMPARISON_SIGNS = {
@@ -47,6 +49,7 @@ WORDS = [
 
 # On-screen text when it should differ from the folder name.
 DISPLAY_OVERRIDES = {
+    IDLE_WORD: "IDLE",
     "i_me": "I / ME",
     "dont_understand": "DON'T UNDERSTAND",
     "cant": "CAN'T",
@@ -95,7 +98,7 @@ def _code(word, index, text, hidden=False):
 INTRO_MD = """\
 # ASL data collection - **{display}**
 
-Records short webcam takes of the sign **{display}** {purpose}. Every take you approve is
+Records short webcam takes {subject}. Every take you approve is
 saved as a video clip plus a row in `manifest.csv`. Keypoints are extracted later from the clips, so there is
 **nothing to install** in this notebook.
 
@@ -105,12 +108,12 @@ saved as a video clip plus a row in `manifest.csv`. Keypoints are extracted late
 2. Press play on **Setup** (it mounts Google Drive so takes survive a disconnect - click Allow).
 3. Press play on **2. Record takes**. Allow camera access when Chrome asks.
 4. For each take the word flashes, a 3-2-1 countdown runs, then it records
-   {frames} frames ({seconds:.1f} s) with a frame counter in the corner. Sign **{display}** once during the take.
+   {frames} frames ({seconds:.1f} s) with a frame counter in the corner. {instruction}
 5. Replay the take (pause, slow-mo, scrub), then click **Good - save** or **Bad - retry**.
 6. It stops after **{takes}** good takes. Re-running the cell resumes where you left off.
 7. Run **3. Summary** at the end to check the results (and optionally download a zip).
 
-**Tips:** keep your head and both hands in frame the whole time, sit about where the glasses camera would see a
+**Tips:** keep your head and {framing} in frame the whole time, sit about where the glasses camera would see a
 signer, use even lighting, and use the same camera position for every take. Saved frames are never mirrored.
 Do not change `FPS`, `CLIP_SECONDS`, `WIDTH` or `HEIGHT` - they must match across the whole team.
 
@@ -181,9 +184,10 @@ def build_notebook(word, drive_folder=None, *, narm_only=False):
     if "'''" in app_js:
         raise ValueError("app.js must not contain ''' (it is embedded in a Python raw string)")
 
-    if narm_only:
-        name = f"record_{word}.ipynb"
-        takes = 3
+    is_idle = word == IDLE_WORD
+    if narm_only or is_idle:
+        name = "record_idle.ipynb" if is_idle else f"record_{word}.ipynb"
+        takes = 45 if is_idle else 3
         purpose = "for the NARM benchmark at 640 × 360 and 30 FPS"
         default_drive_folder = NARM_ONLY_DRIVE_FOLDER
         local_folder = "/content/narm_additional_signs"
@@ -196,8 +200,20 @@ def build_notebook(word, drive_folder=None, *, narm_only=False):
     if drive_folder is None:
         drive_folder = default_drive_folder
 
+    subject = f"of the sign **{display}** {purpose}"
+    instruction = f"Sign **{display}** once during the take."
+    framing = "both hands"
+    if is_idle:
+        subject = f"of resting positions {purpose}"
+        instruction = (
+            "Stay at rest throughout the take. Between takes, vary your resting position.\n"
+            "   Try keeping your hands at your sides, on your lap, or loosely together."
+        )
+        framing = "upper body"
+
     cells = [
-        _md(word, 0, INTRO_MD.format(display=display, frames=90, seconds=3.0, takes=takes, purpose=purpose)),
+        _md(word, 0, INTRO_MD.format(display=display, frames=90, seconds=3.0, takes=takes,
+                                     subject=subject, instruction=instruction, framing=framing)),
         _code(word, 1, CONFIG_CODE.format(word=word, display=display, takes=takes,
                                          drive_folder=json.dumps(drive_folder), local_folder=local_folder)),
         _code(word, 2, '#@title Setup - press play (do not edit) { display-mode: "form" }\n' + helpers, hidden=True),
@@ -236,6 +252,7 @@ def main(argv=None):
         "--narm-only", action="store_true",
         help="generate three-take notebooks for NARM signs outside the Kaggle comparison",
     )
+    group.add_argument("--idle", action="store_true", help="generate the 45-take idle notebook")
     parser.add_argument("--out", help="output folder (default: notebooks/ or narm_only_notebooks/)")
     parser.add_argument(
         "--drive-folder",
@@ -243,9 +260,11 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
-    if args.narm_only:
+    if args.idle:
+        words = [IDLE_WORD]
+    elif args.narm_only:
         with open(NARM_MODEL_META, encoding="utf-8") as fh:
-            words = [word for word in json.load(fh)["actions"] if word != "_idle" and word not in COMPARISON_SIGNS]
+            words = [word for word in json.load(fh)["actions"] if word != IDLE_WORD and word not in COMPARISON_SIGNS]
     elif args.all:
         words = list(WORDS)
     elif args.words:
@@ -255,7 +274,7 @@ def main(argv=None):
 
     out_dir = args.out
     if out_dir is None:
-        out_dir = NARM_ONLY_OUT if args.narm_only else DEFAULT_OUT
+        out_dir = NARM_ONLY_OUT if args.narm_only or args.idle else DEFAULT_OUT
     for word in words:
         print("wrote", write_notebook(word, out_dir, args.drive_folder, narm_only=args.narm_only))
     print("%d notebook(s) -> %s" % (len(words), out_dir))

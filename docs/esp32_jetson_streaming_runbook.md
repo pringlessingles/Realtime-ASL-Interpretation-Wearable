@@ -60,12 +60,8 @@ Configure:
   OV5647, and Waveshare SCCB/control settings.
 - Camera Streaming Configuration -> Streaming mode: **Send H.264 over TCP to Jetson**.
 - Jetson IP `10.42.0.1`, TCP port `5000`.
-- Stream toggle button GPIO `35`: the Waveshare ESP32-P4-WIFI6 onboard BOOT
-  button, confirmed in the [board schematic, page 1](https://files.waveshare.com/wiki/ESP32-P4-WIFI6/ESP32-P4-WIFI6-datasheet.pdf).
-  Keep BOOT released during power-up or reset. Use it after the firmware prints
-  `ready`.
-  For an external momentary switch, use a free configured GPIO and GND.
-  The firmware enables the internal pull-up and detects an active-low press.
+- Set **Stream toggle button GPIO** to `2` for the external button. Existing
+  `sdkconfig` files may still use the previous pin.
 - Frame width `1920`, height `1080`, FPS `15`. The sender uses native capture
   without resizing. Start with 4 Mbps, I-frame period 30, QP 25 to 35.
   The sensor remains in its 1080p30 mode; the driver delivers every other frame
@@ -78,25 +74,31 @@ settings take precedence, so check them before rebuilding. Avoid repeating
 
 ## 4. Build, flash, and start
 
+With the board powered off, wire a normally open momentary switch between the
+header pin labeled `2` and `GND`. The firmware enables the internal pull-up and
+detects a press when the switch pulls GPIO2 low. The onboard BOOT button is used
+to enter the bootloader.
+[Waveshare board schematic, page 2](https://files.waveshare.com/wiki/ESP32-P4-WIFI6/ESP32-P4-WIFI6-datasheet.pdf#page=2)
+
     idf.py build
     idf.py -p <PORT> flash monitor
 
 After Wi-Fi connects, the ESP32 logs that it is ready and waits for a button press.
 
     Wi-Fi modem sleep disabled (WIFI_PS_NONE)
-    ready: 1920x1080@15 H.264 to 10.42.0.1:5000, toggle button GPIO 35
-    press GPIO 35 button to start streaming
+    ready: 1920x1080@15 H.264 to 10.42.0.1:5000, toggle button GPIO 2
+    press GPIO 2 button to start streaming
 
-Press BOOT to start the stream. The ESP32 logs the connection and video startup
-after the Jetson accepts the connection.
+Press the external button to start the stream. The ESP32 logs the connection
+and video startup after the Jetson accepts the connection.
 
     connected to Jetson at 10.42.0.1:5000
     video started
     stats: encoded=... sent=... fps=... bitrate=... queue=... age=...ms
 
-The demo target is roughly 15 measured FPS. Press BOOT to stop
-capture and close the connection; expect `stream stopped`. Press again to
-reconnect. Measure this on the board; a successful build does not verify FPS.
+The demo target is roughly 15 measured FPS. Press the external button again to
+stop capture and close the connection. The ESP32 logs `stream stopped`. Press
+again to reconnect. Measure this on the board to verify FPS.
 
 Expected Jetson logs:
 
@@ -143,8 +145,8 @@ ESP32 sender at the sensor's native 1920x1080 capture size.
 ### TCP repeatedly reconnects
 
 - Confirm the Jetson IP and port.
-- Start `main.py` before pressing BOOT to begin streaming, or let the sender
-  retry until the receiver is listening.
+- Start `main.py` before pressing the external button to begin streaming, or
+  let the sender retry until the receiver is listening.
 - Check firewall rules and the ESP TCP send-timeout setting.
 
 If `connected to Jetson` and `video started` are followed by `no valid buffer`

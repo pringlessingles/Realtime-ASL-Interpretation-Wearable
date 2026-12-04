@@ -99,15 +99,16 @@ idf.py -p <PORT> flash monitor
   - See `esp32-p4/README.md`
 
 ### Running the POC
-1. Power on the ESP32-P4-WIFI6 with the OV5647 connected via MIPI-CSI.
+1. With the ESP32-P4-WIFI6 powered off, wire a normally open momentary switch
+   between the header pin labeled `2` and `GND`, and connect the OV5647 via
+   MIPI-CSI. Then power on the board.
 2. Build and flash the firmware from `esp32-p4/`.
 3. On the Jetson, start the hotspot `ASLHotspot` and run `jetson-code/main.py`
    with the trained model. The default receiver listens on TCP port 5000.
-4. Keep BOOT released during power-up or reset. After the board joins Wi-Fi
-   and prints `ready`, press BOOT (GPIO35) to send native 1920x1080 H.264 to
-   `10.42.0.1:5000` through the ESP32-C6 Wi-Fi coprocessor. Press BOOT again
-   to stop and close the connection, then press it again to restart.
-   See `docs/esp32_jetson_streaming_runbook.md`.
+4. After the board joins Wi-Fi and prints `ready`, press the external button
+   to send native 1920x1080 H.264 to `10.42.0.1:5000` through the ESP32-C6
+   Wi-Fi coprocessor. Press it again to stop and close the connection.
+   See the [streaming runbook](docs/esp32_jetson_streaming_runbook.md).
 
 ### What's Next
 - Optimize latency for real-time performance

@@ -73,13 +73,13 @@ menu "Camera Streaming Configuration"
 
     config EXAMPLE_STREAM_BUTTON_GPIO
         int "Stream toggle button GPIO"
-        default 35
+        default 2
         range 0 54
         help
             GPIO number for the button. Each press toggles streaming on or off.
-            Uses an internal pull-up: wire a momentary switch from this GPIO to GND.
-            GPIO35 is the onboard BOOT button on Waveshare ESP32-P4-WIFI6.
-            Release BOOT during reset, then press it after the ready log appears.
+            Wire a normally open momentary switch from this GPIO to GND.
+            The firmware enables the internal pull-up. The default uses the
+            Waveshare ESP32-P4-WIFI6 expansion pin labeled 2.
 
     config EXAMPLE_FRAME_WIDTH
         int "Frame width (MJPEG output / Jetson capture)"
