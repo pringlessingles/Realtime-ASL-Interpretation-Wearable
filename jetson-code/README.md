@@ -277,6 +277,21 @@ OLLAMA_HOST_URL=http://127.0.0.1:11434 \
 python3 main.py
 ```
 
+`models/asl_36word_new/asl_36word_new.h5` recognizes the same 36 signs plus idle and was trained
+with the full MediaPipe Hands model (Hands complexity 1, Pose complexity 0). `main.py` reads this
+from its `model_meta.json`, so do not set `HANDS_COMPLEXITY`. Its deployment threshold is also 0.8.
+The full Hands model costs more per frame than the old profile, so compare the preview's sampling
+rate on the Jetson. To try it, change only `MODEL_PATH`:
+
+```bash
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_new/asl_36word_new.h5 \
+FRAME_STRIDE=1 \
+PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=0 \
+OLLAMA_HOST_URL=http://127.0.0.1:11434 \
+python3 main.py
+```
+
 **Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/action_3word_noface.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
 
 **No-face models (current code).** `main.py` now extracts **258 features per frame** (MediaPipe Pose + Hands, no face) with `asl_features.py`. This file must be the same one the model was trained with: the 3-word Colab notebook writes it next to the model (`asl_features.py` and `model_meta.json` are downloaded together with `action_3word_noface.h5`). A model trained on the old 1662-feature Holistic layout (such as the original `models/action.h5`) is rejected at startup with an explanatory error; it needs the previous version of this code or retraining. `main.py` also checks that the model's window length (`SEQUENCE_LENGTH`) and number of outputs (`ACTIONS`) fit.
