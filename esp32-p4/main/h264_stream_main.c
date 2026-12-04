@@ -720,19 +720,8 @@ static void run_connection(stream_ctx_t *ctx, int sock) {
   uint32_t sent_frames = 0;
   uint64_t sent_bytes = 0;
   int64_t stats_start_us = esp_timer_get_time();
-  bool start_sent = false;
 
   while (!s_stop_requested) {
-    if (s_btn_state == BTN_TRANSLATING && !start_sent) {
-      if (send_frame(sock, (const uint8_t *)"ASLCTL START", 12) != ESP_OK) {
-        ESP_LOGW(TAG, "TCP send failed; restarting stream");
-        s_stop_requested = true;
-        break;
-      }
-      start_sent = true;
-      ESP_LOGI(TAG, "model start sent to Jetson");
-    }
-
     encoded_frame_t frame;
     if (xQueueReceive(s_encoded_queue, &frame, pdMS_TO_TICKS(100)) != pdTRUE) {
       continue;
@@ -866,12 +855,10 @@ static void button_task(void *arg) {
       taskENTER_CRITICAL(&s_stream_state_lock);
       switch (s_btn_state) {
       case BTN_IDLE:
-        s_btn_state = BTN_POSITIONING;
+        s_btn_state = BTN_TRANSLATING;
         s_streaming = true;
         break;
       case BTN_POSITIONING:
-        s_btn_state = BTN_TRANSLATING;
-        break;
       case BTN_TRANSLATING:
         s_btn_state = BTN_IDLE;
         s_streaming = false;
@@ -882,10 +869,8 @@ static void button_task(void *arg) {
       const btn_state_t state = s_btn_state;
       taskEXIT_CRITICAL(&s_stream_state_lock);
 
-      if (state == BTN_POSITIONING) {
+      if (state == BTN_TRANSLATING) {
         xTaskNotifyGive(stream_handle);
-        ESP_LOGI(TAG, "button: POSITIONING");
-      } else if (state == BTN_TRANSLATING) {
         ESP_LOGI(TAG, "button: TRANSLATING");
       } else {
         if (sock >= 0) {
@@ -937,7 +922,7 @@ void app_main(void) {
   }
 
 #if CONFIG_EXAMPLE_AUTOSTART_STREAM
-  s_btn_state = BTN_POSITIONING;
+  s_btn_state = BTN_TRANSLATING;
   s_streaming = true;
 #endif
 
@@ -957,7 +942,7 @@ void app_main(void) {
 
 #if CONFIG_EXAMPLE_AUTOSTART_STREAM
   xTaskNotifyGive(stream_handle);
-  ESP_LOGI(TAG, "auto-starting camera stream in POSITIONING");
+  ESP_LOGI(TAG, "auto-starting camera stream and recognition");
 #else
   ESP_LOGI(TAG, "press GPIO %d button to start streaming",
            CONFIG_EXAMPLE_STREAM_BUTTON_GPIO);

@@ -131,21 +131,21 @@ static void vTaskDelay(unsigned delay) {
     assert(notifications == 0 && shutdowns == 0);
     break;
   case 275:
-    assert(s_btn_state == BTN_POSITIONING && s_streaming && !s_stop_requested);
+    assert(s_btn_state == BTN_TRANSLATING && s_streaming && !s_stop_requested);
     assert(notifications == 1 && shutdowns == 0);
     s_sock = 42;  /* The connection may open while the user gets into frame. */
     break;
   case 575:
-    assert(s_btn_state == BTN_TRANSLATING && s_streaming && !s_stop_requested);
-    assert(notifications == 1 && shutdowns == 0 && s_sock == 42);
-    break;
-  case 875:
     assert(s_btn_state == BTN_IDLE && !s_streaming && s_stop_requested);
     assert(notifications == 1 && shutdowns == 1);
     break;
+  case 875:
+    assert(s_btn_state == BTN_TRANSLATING && s_streaming && s_stop_requested);
+    assert(notifications == 2 && shutdowns == 1);
+    break;
   case 1175:
-    assert(s_btn_state == BTN_POSITIONING && s_streaming && s_stop_requested);
-    assert(notifications == 2 && shutdowns == 1 && wire_len == 0);
+    assert(s_btn_state == BTN_IDLE && !s_streaming && s_stop_requested);
+    assert(notifications == 2 && shutdowns == 2 && wire_len == 0);
     longjmp(finished, 1);
   }
 }
@@ -255,11 +255,11 @@ static int xQueueReceive(int queue, encoded_frame_t *frame, unsigned timeout) {
     } else if (queue_reads == 2) {
       assert(wire_len == sizeof(video_frame));
       assert(memcmp(wire, video_frame, sizeof(video_frame)) == 0);
-      s_btn_state = BTN_TRANSLATING;
-      return 0;
+      /* The second video frame follows directly, without a START control frame. */
     } else if (queue_reads == 3) {
-      assert(wire_len == sizeof(video_frame) + sizeof(start_frame));
-      assert(memcmp(wire + sizeof(video_frame), start_frame, sizeof(start_frame)) == 0);
+      assert(wire_len == 2 * sizeof(video_frame));
+      stop_current_session();
+      return 0;
     } else {
       assert(wire_len == sizeof(wire));
       assert(memcmp(wire + wire_len - sizeof(video_frame), video_frame,
@@ -292,7 +292,7 @@ int main(void) {
   if (setjmp(finished) == 0) button_task((void *)1);
 
   for (scenario = RESTART_DURING_CLEANUP;
-       scenario <= START_DURING_CONNECT; ++scenario) {
+       scenario <= START_ON_OPEN_CONNECTION; ++scenario) {
     connects = sessions = waits = warnings = 0;
     s_btn_state = BTN_POSITIONING;
     s_streaming = true;

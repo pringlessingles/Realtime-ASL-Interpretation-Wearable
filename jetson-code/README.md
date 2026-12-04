@@ -1,3 +1,12 @@
+## Start/stop operation
+
+The first GPIO2 button press starts video, MediaPipe overlay and recognition together.
+The second press stops streaming and submits accepted words to Ollama.
+The app recognizes from connection start. No positioning phase or START control is needed.
+Reflash the matching two-press ESP32 firmware if the board currently runs the three-press version.
+Enable the viewer and overlay with `PREVIEW_HTTP=1 PREVIEW_LANDMARKS=1`, and sentence generation
+with `SENTENCE_LLM=1`. Both 36-word model files remain available via `MODEL_PATH`.
+
 # Jetson Orin Nano Super ASL Glasses Pipeline (PoC)
 
 This folder contains the Jetson-side code for the ESP32 glasses project.
@@ -276,66 +285,6 @@ PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=0 \
 OLLAMA_HOST_URL=http://127.0.0.1:11434 \
 python3 main.py
 ```
-
-`models/asl_36word_new/asl_36word_new.h5` recognizes the same 36 signs plus idle and was trained
-with the full MediaPipe Hands model (Hands complexity 1, Pose complexity 0). `main.py` reads this
-from its `model_meta.json`, so do not set `HANDS_COMPLEXITY`. Its deployment threshold is also 0.8.
-The full Hands model costs more per frame than the old profile, so compare the preview's sampling
-rate on the Jetson. To try it, change only `MODEL_PATH`:
-
-```bash
-PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_new/asl_36word_new.h5 \
-FRAME_STRIDE=1 \
-PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=0 \
-OLLAMA_HOST_URL=http://127.0.0.1:11434 \
-python3 main.py
-```
-
-### Glasses button: three presses
-
-| Press | Glasses | Jetson | Web viewer |
-|---|---|---|---|
-| 1 | connect and stream video | MediaPipe overlay, ASL classification off | "Camera on, model off" |
-| 2 | send the control frame `ASLCTL START` on the same connection | model on for frames received after it | "Translating" |
-| 3 | close the connection | send the stored words to Ollama | "Writing the sentence...", then the sentence |
-
-The next press starts over at press 1. The control frame uses the normal framing:
-`[len:u32be]["ASLCTL START"]` (length 12). After a dropped connection, a new connection starts in
-positioning, so the glasses resend `ASLCTL START` if they were on press 2.
-
-Rebuild and flash `esp32-p4` in H.264 TCP mode for the three-press firmware.
-By default the firmware waits for the first press on the external GPIO2 button.
-With autostart enabled, it enters positioning at startup. Only the sender task
-writes video and control messages to the socket.
-Set `PREVIEW_HTTP=1 PREVIEW_LANDMARKS=1 INFER_ON_CONNECT=0 SENTENCE_LLM=1` for the full flow.
-The ASL weights are preloaded at application startup, but positioning runs only MediaPipe:
-no ASL prediction, recognition window, or stored words are produced before press 2.
-
-Glasses firmware that does not send `ASLCTL START` yet never turns the model on. For that firmware set
-`INFER_ON_CONNECT=1`, which runs the model from the moment the stream connects (the old two-press behavior).
-`tools/pc_replay.py` acts out the cycle: `--position` seconds of video only, then `ASLCTL START`, then the clips.
-
-Run with Ollama writing the sentence (on the Nano host, start Ollama instead of stopping it):
-
-```bash
-sudo systemctl start ollama
-ollama list                       # llama3.2:3b must be listed (ollama pull llama3.2:3b needs internet)
-nmcli connection up ASLHotspot
-docker start -ai asl_infer
-cd /workspace/group-project-team-narm/jetson-code
-PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_old/asl_36word_old.h5 \
-FRAME_STRIDE=1 \
-QUALITY_GATE=0 REQUIRE_CURRENT_HAND=1 \
-PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=1 \
-SENTENCE_LLM=1 OLLAMA_HOST_URL=http://127.0.0.1:11434 \
-python3 main.py
-```
-
-The log should say `[sentence] Ollama loaded`. `Ollama preload failed` means Ollama is not running,
-the model is not pulled, or it does not fit next to TensorFlow; a smaller model can be chosen with
-`OLLAMA_MODEL=llama3.2:1b` (pull it first). The sentence falls back to the plain words whenever Ollama fails.
 
 **Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/action_3word_noface.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
 

@@ -21,12 +21,11 @@ The onboard BOOT button is used to enter the bootloader.
 
 Run `jetson-code/main.py` from `new-model-training` on the Jetson with
 `INFER_ON_CONNECT` unset. After Wi-Fi connects and the firmware prints `ready`,
-the external button cycles through three states.
+the external button toggles streaming and recognition.
 
-1. **Positioning** starts video streaming with the Jetson model off.
-2. **Translating** turns the model on over the same TCP connection.
-3. **Idle** closes the connection so the Jetson can send recognized words to
-   Ollama. The next press starts positioning again.
+1. The first press starts video, the MediaPipe overlay, and ASL recognition.
+2. The second press closes the connection and submits recognized words to Ollama.
+3. The next press starts a new session.
 
 Once streaming starts, expect `connected to Jetson at 10.42.0.1:5000` and
 `stats:` lines every five seconds. Approximately 15 FPS is the demo throughput
@@ -111,8 +110,8 @@ Set these menu items:
    - Under **Streaming mode**, select **Send H.264 over TCP to Jetson** for the demo.
    - Set Jetson IP **10.42.0.1**, TCP port **5000**, button GPIO **2**,
      capture dimensions **1920x1080**, and capture frame rate **15**.
-   - Enable **Start streaming automatically after Wi-Fi connects** to enter
-     positioning at startup. The first press then enables translation.
+   - Enable **Start streaming automatically after Wi-Fi connects** only if recognition
+     should start automatically. The first press then stops it.
    - For direct browser playback, select **Serve browser H.264 stream (native
      capture)** and adjust its HTTP port and H.264 settings if needed.
    - To restore MJPEG, select **Serve browser MJPEG stream**. Set **Frame width
@@ -163,7 +162,7 @@ The resize helper can also be checked on a computer with GCC, from `esp32-p4`:
     idf.py -p <PORT> flash monitor
 
 In Jetson mode with manual startup, wait for the ESP32 to join Wi-Fi and print
-`ready`, then press the external button to start positioning. In an alternate
+`ready`, then press the external button to start streaming and recognition. In an alternate
 browser mode, open the printed URL.
 
 Open logs without flashing with `idf.py -p <PORT> monitor`; exit with Ctrl+].
@@ -202,9 +201,8 @@ That mode sends each access unit as:
 
     [4-byte big-endian payload length][H.264 access unit]
 
-The sender uses the same framing for the 12-byte `ASLCTL START` control
-payload. It sends START once per connection when translating, including after
-a reconnect during translation.
+The start/stop sender sends video payloads only. Recognition starts immediately
+when the Jetson accepts the connection; no START control message is required.
 
 ## Jetson command
 
