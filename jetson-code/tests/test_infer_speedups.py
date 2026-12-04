@@ -221,6 +221,35 @@ def features(hand=True, seed=0):
     return kp
 
 
+def good_quality_features():
+    raw = np.zeros(F.FEATURE_DIM, dtype=np.float32)
+    pose = raw[F.POSE_SLICE].reshape(F.POSE_COUNT, 4)
+    pose[[0, 11, 12, 13, 14, 15, 16]] = [0.5, 0.5, 0, 0.9]
+    pose[F.L_SHOULDER, :2] = [0.35, 0.4]
+    pose[F.R_SHOULDER, :2] = [0.65, 0.4]
+    raw[F.HAND_A_SLICE].reshape(F.HAND_COUNT, 3)[:] = [0.5, 0.5, 0.0]
+    return raw
+
+
+class LandmarkQualityTests(unittest.TestCase):
+    def test_upper_body_signer_does_not_need_visible_legs(self):
+        self.assertIsNone(hli.landmark_quality_reason(good_quality_features()))
+
+    def test_shoulder_anchor_must_be_reliable(self):
+        raw = good_quality_features()
+        pose = raw[F.POSE_SLICE].reshape(F.POSE_COUNT, 4)
+        pose[F.L_SHOULDER, 3] = 0.1
+        self.assertEqual(hli.landmark_quality_reason(raw), "Keep both shoulders visible")
+
+    def test_cropped_hand_allows_three_missing_points(self):
+        raw = good_quality_features()
+        hand = raw[F.HAND_A_SLICE].reshape(F.HAND_COUNT, 3)
+        hand[:3, 0] = -0.1
+        self.assertIsNone(hli.landmark_quality_reason(raw))
+        hand[3, 0] = -0.1
+        self.assertEqual(hli.landmark_quality_reason(raw), "Keep a hand fully in view")
+
+
 class FakeDetector:
     def __init__(self, hands=True):
         self.seen_shapes = []
@@ -248,6 +277,9 @@ class PushFrameTests(unittest.TestCase):
         obj.min_hand_frac = kwargs.get("min_hand_frac", 0.0)
         obj.frame_size = kwargs.get("frame_size")
         obj.predict_fn = kwargs.get("predict_fn")
+        obj.quality_gate = kwargs.get("quality_gate", False)
+        obj.strict_confidence = False
+        obj.last_quality_reason = None
         obj._cv2 = None
         if obj.infer_width:
             import cv2
@@ -319,6 +351,42 @@ class PushFrameTests(unittest.TestCase):
         self.assertIsNone(infer.last_keypoints)
         self.assertEqual(self.feed(infer, 3), [])
         self.assertEqual(self.feed(infer, 1), ["thanks"])
+
+    def test_quality_gate_rejects_current_bad_pose_before_lstm(self):
+        infer = self.build(quality_gate=True)
+        raw = good_quality_features()
+        infer._detector.process = lambda img: raw
+        self.assertEqual(self.feed(infer, 4), ["thanks"])
+        bad = raw.copy()
+        bad[F.POSE_SLICE].reshape(F.POSE_COUNT, 4)[F.L_SHOULDER, 3] = 0.1
+        infer._detector.process = lambda img: bad
+        calls = []
+        infer.model = lambda *a, **kw: calls.append(1)
+        self.assertEqual(self.feed(infer, 2), [])
+        self.assertEqual(calls, [])
+        self.assertIsNone(infer.last_probs)
+        self.assertEqual(infer.last_quality_reason, "Keep both shoulders visible")
+
+    def test_quality_gate_requires_a_current_hand_independently_of_confidence_mode(self):
+        infer = self.build(quality_gate=True)
+        raw = good_quality_features()
+        infer._detector.process = lambda img: raw
+        self.assertEqual(self.feed(infer, 3), [])
+        raw[F.HANDS_SLICE] = 0
+        self.assertEqual(self.feed(infer, 1), [])
+        self.assertFalse(infer.strict_confidence)
+        self.assertEqual(infer.last_quality_reason, "Keep a hand fully in view")
+        self.assertIsNone(infer.last_probs)
+
+    def test_invalid_landmarks_do_not_poison_future_windows(self):
+        infer = self.build(quality_gate=True)
+        raw = good_quality_features()
+        infer._detector.process = lambda img: raw
+        self.feed(infer, 3)
+        raw[0] = float("nan")
+        self.assertEqual(self.feed(infer, 1), [])
+        self.assertEqual(infer._sequence, [])
+        self.assertEqual(infer._hands, [])
 
     def test_same_word_suppressed_without_reset(self):
         infer = self.build(repeat_reset=0)

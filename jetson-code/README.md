@@ -228,16 +228,32 @@ The deployment acceptance threshold is tuned to 0.8 (the training export used 0.
 The browser also hides raw guesses below 80%; these guesses still precede stability filtering.
 Deployment defaults to `STRICT_CONFIDENCE=0`, matching the laptop's original
 acceptance rule: eight agreeing winners and threshold confidence on the final window.
-Set `STRICT_CONFIDENCE=1` to require confidence on every window and a current hand.
+Set `STRICT_CONFIDENCE=1` to require confidence on every window.
+The shared inference class now checks current landmark quality independently of strict confidence.
+Both shoulders must be reliable and in frame, at least five upper-body landmarks visible,
+and at least 18 points of one detected hand in frame. Legs need not be visible.
+Only usable detections count toward the historical hand fraction. Rejected frames clear the
+agreement streak but preserve the existing window through brief dropouts.
+The preview shows the reason when framing blocks recognition. `QUALITY_GATE=0` disables the
+gate in `main.py` for diagnosis. The laptop demo on this branch uses the same gate by default.
 Tracking and recognition history reset when the stream changes or successive
 processed source frames are more than `INFER_MAX_GAP_SEC=1.0` seconds apart.
 Each reset needs a fresh 30-frame window before recognition resumes.
-Both `main.py` and `live_local.py` use the same deadline-based 15 FPS sampling helper,
-feature extractor, compiled model call, model metadata and acceptance implementation.
-The stream consumer samples decoded-frame timestamps; the webcam samples camera-read timestamps.
-Neither repeats frames to compensate for slow processing. Keep `FRAME_STRIDE=1`
-on the Jetson. The parallel Pose/Hands optimization uses the same solvers as the laptop.
+Both `main.py` and `live_local.py` use the same feature extractor, compiled model call,
+model metadata and acceptance implementation. The webcam samples 30 FPS down to 15 FPS.
+The Jetson's native 15 FPS stream processes every frame available after `FRAME_STRIDE`
+and queue eviction; decode-completion jitter no longer causes a second sampling pass.
+Neither repeats frames to compensate for slow processing. Keep `FRAME_STRIDE=1` on
+the Jetson. The parallel Pose/Hands optimization uses the same solvers as the laptop.
 Both entry points enable TensorFlow GPU memory growth before loading the model.
+The `features` timing includes quality checks and normalization for measuring overhead on the Jetson.
+
+Ollama preloads with an empty chat instead of generating an example sentence. The log says
+`Ollama loaded` only after a successful preload, and `Ollama generation completed` only
+after receiving nonempty generated text. Failed requests still use plain words.
+Both preload and generation use `OLLAMA_NUM_CTX=2048` by default to bound context memory.
+The request timeout remains 20 seconds. This setting reduces context allocation but
+does not guarantee the model fits in available memory or generates within the deadline.
 
 For the same 80% threshold on the PC, run `live_local.py` from this branch with its
 adjacent model and metadata. The earlier training/testing branch export uses 70%.

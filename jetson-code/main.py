@@ -12,7 +12,7 @@ import numpy as np
 
 from holistic_lstm_infer import (
     FEATURE_DIM, HolisticLSTMInfer, load_model_meta, validate_model,
-    next_sample_deadline, configure_gpu_memory,
+    configure_gpu_memory,
 )
 from tcp_ingest_server import PayloadFrame, TCPIngestServer
 
@@ -120,6 +120,7 @@ class LatestState:
     latest_frame_rgb: Optional[np.ndarray] = None
     latest_sentence: List[str] = field(default_factory=list)
     latest_probs: Optional[np.ndarray] = None
+    latest_quality_reason: Optional[str] = None
     latest_landmarks: Optional[dict] = None
     # Bumped on every change so the preview can skip re-encoding unchanged data.
     version: int = 0
@@ -159,9 +160,11 @@ class LatestState:
         self, probs: Optional[np.ndarray], landmarks: Optional[dict],
         *, frame_rgb: Optional[np.ndarray] = None,
         frame_ts: Optional[float] = None, stream_id: int = 0,
+        quality_reason: Optional[str] = None,
     ) -> None:
         with self._lock:
             self.latest_probs = None if probs is None else np.array(probs, copy=True)
+            self.latest_quality_reason = quality_reason
             # Inference takes longer than a camera frame on the Nano. Permit a
             # recent skeleton, with age measured from its source frame rather
             # than completion, without holding back the live video.
@@ -242,6 +245,7 @@ class LatestState:
                 "english": self.english,
                 "top": top,
                 "confidence": round(conf, 3),
+                "quality_reason": self.latest_quality_reason,
                 "has_frame": self.latest_frame_rgb is not None and time.monotonic() - self.latest_frame_ts < 2.0,
                 "fps": round(self.infer_fps, 1),
             }
@@ -389,17 +393,18 @@ def start_sentence_worker(latest: LatestState, jobs: "queue.Queue") -> None:
     decode and inference are never blocked either way.
     """
     try:
-        from gloss_to_sentence import gloss_to_sentence
+        from gloss_to_sentence import gloss_to_sentence, preload_ollama
     except Exception as exc:
         print(f"[sentence] disabled (gloss_to_sentence not importable): {exc!r}")
         return
 
     def work() -> None:
-        # Load the model into memory now, so the first real sentence does not pay the 5-10 s load.
+        # Preload without generation. A fallback string is not proof of a working model.
         try:
             started = time.monotonic()
-            gloss_to_sentence(["water", "want"])
-            print(f"[sentence] model warm-up {time.monotonic() - started:.1f}s")
+            ready = preload_ollama()
+            status = "Ollama loaded" if ready else "Ollama preload failed; sentences will use plain words if requests fail"
+            print(f"[sentence] {status} ({time.monotonic() - started:.1f}s)")
         except Exception as exc:
             print(f"[sentence] warm-up failed: {exc!r}")
         while True:
@@ -475,6 +480,7 @@ def main() -> None:
         parallel=env_bool("PARALLEL_MEDIAPIPE", True),
         predict_fn=fast_predict,
         strict_confidence=settings["strict_confidence"],
+        quality_gate=env_bool("QUALITY_GATE", True),
     )
     print(
         f"[main] model={model_path} settings from "
@@ -486,7 +492,8 @@ def main() -> None:
         f"threshold={settings['threshold']} stable_n={settings['stable_n']} "
         f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']} "
         f"hands_complexity={settings['hands_complexity']} repeat_reset={settings['repeat_reset']}"
-        f" strict_confidence={settings['strict_confidence']} sample_fps={settings['sample_fps']}"
+        f" strict_confidence={settings['strict_confidence']} sample_fps={settings['sample_fps']} "
+        f"quality_gate={infer.quality_gate}"
     )
     if payload_format == "jpeg":
         from decode_jpeg import JpegPayloadDecoder
@@ -665,8 +672,6 @@ def main() -> None:
     max_frame_gap = env_float("INFER_MAX_GAP_SEC", 1.0)
     if not np.isfinite(settings["sample_fps"]) or settings["sample_fps"] <= 0:
         raise ValueError("The model's effective_fps must be finite and positive.")
-    sample_interval = 1.0 / settings["sample_fps"]
-    next_sample = time.monotonic()
     try:
         while True:
             try:
@@ -708,13 +713,12 @@ def main() -> None:
                 or (last_frame_ts is not None and work.decoded_ts - last_frame_ts > max_frame_gap)
             ):
                 infer.reset()
-                next_sample = work.decoded_ts
                 print("[infer] reset tracking and recognition history after stream change or frame gap")
             inference_stream_id = work.stream_id
             last_frame_ts = work.decoded_ts
-            if work.decoded_ts < next_sample:
-                continue
-            next_sample = next_sample_deadline(next_sample, work.decoded_ts, sample_interval)
+            # FRAME_STRIDE already samples the camera stream before this queue.
+            # Decode-completion times can bunch together after network jitter.
+            # Process each surviving frame instead of sampling those arrival times.
             try:
                 prediction = infer.push_frame(work.rgb)
             except Exception as exc:
@@ -727,6 +731,7 @@ def main() -> None:
                     latest.set_inference(
                         infer.last_probs, landmarks, frame_rgb=work.rgb,
                         frame_ts=work.decoded_ts, stream_id=work.stream_id,
+                        quality_reason=infer.last_quality_reason,
                     )
                 except Exception:
                     pass

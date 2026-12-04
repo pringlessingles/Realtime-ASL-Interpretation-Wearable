@@ -144,7 +144,10 @@
     pairedTag.hidden = !s.paired;
     fps.textContent = s.fps ? s.fps.toFixed(0) + " fps" : "-- fps";
 
-    var hasSign = s.top && s.confidence >= SHOW_MIN;
+    var qualityHint = $("qualityHint");
+    qualityHint.textContent = s.quality_reason || "";
+    qualityHint.hidden = !s.quality_reason;
+    var hasSign = !s.quality_reason && s.top && s.confidence >= SHOW_MIN;
     top.textContent = hasSign ? pretty(s.top) : "Ready";
     top.className = "top-word" + (hasSign ? "" : " idle");
     pct.textContent = hasSign ? Math.round(s.confidence * 100) + "%" : "";

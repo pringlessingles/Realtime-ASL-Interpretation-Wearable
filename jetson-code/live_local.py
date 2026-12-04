@@ -212,6 +212,8 @@ def main() -> int:
             elif infer.last_probs is not None:
                 best = int(np.argmax(infer.last_probs))
                 raw = f"Candidate: {actions[best]} ({infer.last_probs[best]:.0%})"
+            if infer is not None and infer.last_quality_reason:
+                raw = infer.last_quality_reason
             stable = latest_gloss if time.monotonic() - latest_gloss_time < 5 else "--"
             rate = f"Sampling: {measured_fps:.1f}/{sample_fps:g} fps" if measured_fps else "Starting camera"
             lines = [model_path.stem, raw, f"Last accepted: {stable}", rate]
