@@ -361,6 +361,7 @@ class DecodedWorkFrame:
     received_ts: float
     stream_id: int = 0
     decoded_ts: float = field(default_factory=time.monotonic)
+    classify: bool = True
 
 
 @dataclass
@@ -688,14 +689,16 @@ def main() -> None:
                 if preview_http:
                     # Show every decoded frame; do not wait for inference.
                     latest.update_frame_rgb(decoded.rgb, stream_id=payload.stream_id)
-                if not gate.allows(payload.stream_id, payload.received_ts):
-                    continue  # positioning: video only until the second button press
+                classify = gate.allows(payload.stream_id, payload.received_ts)
+                if not classify and not (preview_http and preview_landmarks):
+                    continue
                 if not sampler.keep():
                     continue  # skipped by FRAME_STRIDE; the model only sees every Nth frame
                 work = DecodedWorkFrame(
                     rgb=decoded.rgb,
                     received_ts=payload.received_ts,
                     stream_id=payload.stream_id,
+                    classify=classify,
                 )
                 if put_latest(decoded_q, work):
                     stats.add("decoded_drops")
@@ -827,7 +830,7 @@ def main() -> None:
             # Decode-completion times can bunch together after network jitter.
             # Process each surviving frame instead of sampling those arrival times.
             try:
-                prediction = infer.push_frame(work.rgb)
+                prediction = infer.push_frame(work.rgb, classify=work.classify)
             except Exception as exc:
                 print(f"[infer] frame failed: {exc!r}")
                 continue

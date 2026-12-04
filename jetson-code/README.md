@@ -296,13 +296,20 @@ python3 main.py
 
 | Press | Glasses | Jetson | Web viewer |
 |---|---|---|---|
-| 1 | connect and stream video | preview only, model off | "Camera on, model off" |
+| 1 | connect and stream video | MediaPipe overlay, ASL classification off | "Camera on, model off" |
 | 2 | send the control frame `ASLCTL START` on the same connection | model on for frames received after it | "Translating" |
 | 3 | close the connection | send the stored words to Ollama | "Writing the sentence...", then the sentence |
 
 The next press starts over at press 1. The control frame uses the normal framing:
 `[len:u32be]["ASLCTL START"]` (length 12). After a dropped connection, a new connection starts in
 positioning, so the glasses resend `ASLCTL START` if they were on press 2.
+
+Rebuild and flash `esp32-p4` in H.264 TCP mode for the three-press firmware.
+This firmware waits for the first press at startup, including when an older sdkconfig
+enabled auto-start. Only its sender task writes video and control messages to the socket.
+Set `PREVIEW_HTTP=1 PREVIEW_LANDMARKS=1 INFER_ON_CONNECT=0 SENTENCE_LLM=1` for the full flow.
+The ASL weights are preloaded at application startup, but positioning runs only MediaPipe:
+no ASL prediction, recognition window, or stored words are produced before press 2.
 
 Glasses firmware that does not send `ASLCTL START` yet never turns the model on. For that firmware set
 `INFER_ON_CONNECT=1`, which runs the model from the moment the stream connects (the old two-press behavior).

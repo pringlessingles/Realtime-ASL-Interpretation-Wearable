@@ -413,6 +413,20 @@ class PushFrameTests(unittest.TestCase):
         infer = self.build(repeat_reset=0)
         self.assertEqual(self.feed(infer, 12), ["thanks"])
 
+    def test_positioning_draws_landmarks_without_classification_or_history(self):
+        infer = self.build()
+        calls = []
+        infer.model = lambda *args, **kwargs: calls.append(1)
+        frame = np.zeros((90, 160, 3), np.uint8)
+        for _ in range(40):
+            self.assertIsNone(infer.push_frame(frame, classify=False))
+        self.assertIsNotNone(infer.last_keypoints)
+        self.assertEqual(calls, [])
+        self.assertEqual(infer._sequence, [])
+        infer.model = lambda x, training=False: np.array([[0.1, 0.8, 0.1]], np.float32)
+        self.assertEqual(self.feed(infer, 3), [])
+        self.assertEqual(self.feed(infer, 1), ["thanks"])
+
     def test_same_word_repeats_after_gap(self):
         infer = self.build(repeat_reset=3)
         glosses = self.feed(infer, 6)

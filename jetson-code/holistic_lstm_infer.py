@@ -361,7 +361,7 @@ class HolisticLSTMInfer:
             return True
         return (sum(self._hands) / max(len(self._hands), 1)) >= self.min_hand_frac
 
-    def push_frame(self, rgb_frame: np.ndarray) -> Optional[GlossPrediction]:
+    def push_frame(self, rgb_frame: np.ndarray, *, classify: bool = True) -> Optional[GlossPrediction]:
         """
         Push one RGB frame (H,W,3 uint8). Returns a new stable gloss prediction
         when conditions are met, otherwise None.
@@ -382,6 +382,17 @@ class HolisticLSTMInfer:
         t2 = time.perf_counter()
 
         self.last_keypoints = keypoints
+        if not classify:
+            # Positioning runs the trackers for the overlay, without building a
+            # recognition window or invoking the LSTM.
+            self._sequence.clear()
+            self._hands.clear()
+            self._predictions.clear()
+            self.last_probs = None
+            self.last_quality_reason = None
+            self.timer.add("resize", t1 - t0)
+            self.timer.add("mediapipe", t2 - t1)
+            return None
         self.last_quality_reason = (
             landmark_quality_reason(keypoints) if self.quality_gate else None
         )
