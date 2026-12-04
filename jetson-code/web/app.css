@@ -195,9 +195,24 @@ body {
   padding: 8px 12px;
 }
 
+/* Button cycle: press 1 positions, press 2 translates, press 3 interprets. */
+.phase {
+  font-size: 15px;
+  font-weight: 600;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+.phase[hidden] { display: none; }
+.phase.positioning { color: var(--warn); border-color: rgba(245, 185, 66, 0.4); }
+.phase.translating { color: var(--accent); border-color: rgba(45, 212, 191, 0.4); background: var(--accent-soft); }
+.phase.interpreting { color: var(--text); }
+
 @media (min-width: 820px) {
   .app { grid-template-columns: 1.7fr 1fr; align-items: start; }
-  .top, .said, .voice-bar, .debug { grid-column: 1 / -1; }
+  .top, .said, .voice-bar, .debug, .phase { grid-column: 1 / -1; }
   .video { grid-column: 1; }
   .sign { grid-column: 2; align-self: stretch; }
 }

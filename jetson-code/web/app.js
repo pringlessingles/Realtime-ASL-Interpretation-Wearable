@@ -138,7 +138,20 @@
 
   // ---------------------------------------------------------------- state from the Nano
 
+  var PHASE_TEXT = {
+    idle: "Press the glasses button to start the camera.",
+    positioning: "Camera on, model off: get into frame, then press the button to start translating.",
+    translating: "Translating: sign now. Press the button when you are done.",
+    interpreting: "Writing the sentence..."
+  };
+
   function render(s) {
+    var phaseEl = $("phase");
+    var phaseText = PHASE_TEXT[s.phase] || "";   // an older Nano build sends no phase
+    phaseEl.textContent = phaseText;
+    phaseEl.className = "phase " + (s.phase || "");
+    phaseEl.hidden = !phaseText;
+
     pill.className = "pill " + (s.has_frame ? "live" : "wait");
     pillText.textContent = s.has_frame ? "Live" : "Waiting";
     pairedTag.hidden = !s.paired;

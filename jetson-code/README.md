@@ -292,6 +292,43 @@ OLLAMA_HOST_URL=http://127.0.0.1:11434 \
 python3 main.py
 ```
 
+### Glasses button: three presses
+
+| Press | Glasses | Jetson | Web viewer |
+|---|---|---|---|
+| 1 | connect and stream video | preview only, model off | "Camera on, model off" |
+| 2 | send the control frame `ASLCTL START` on the same connection | model on for frames received after it | "Translating" |
+| 3 | close the connection | send the stored words to Ollama | "Writing the sentence...", then the sentence |
+
+The next press starts over at press 1. The control frame uses the normal framing:
+`[len:u32be]["ASLCTL START"]` (length 12). After a dropped connection, a new connection starts in
+positioning, so the glasses resend `ASLCTL START` if they were on press 2.
+
+Glasses firmware that does not send `ASLCTL START` yet never turns the model on. For that firmware set
+`INFER_ON_CONNECT=1`, which runs the model from the moment the stream connects (the old two-press behavior).
+`tools/pc_replay.py` acts out the cycle: `--position` seconds of video only, then `ASLCTL START`, then the clips.
+
+Run with Ollama writing the sentence (on the Nano host, start Ollama instead of stopping it):
+
+```bash
+sudo systemctl start ollama
+ollama list                       # llama3.2:3b must be listed (ollama pull llama3.2:3b needs internet)
+nmcli connection up ASLHotspot
+docker start -ai asl_infer
+cd /workspace/group-project-team-narm/jetson-code
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_old/asl_36word_old.h5 \
+FRAME_STRIDE=1 \
+QUALITY_GATE=0 REQUIRE_CURRENT_HAND=1 \
+PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=1 \
+SENTENCE_LLM=1 OLLAMA_HOST_URL=http://127.0.0.1:11434 \
+python3 main.py
+```
+
+The log should say `[sentence] Ollama loaded`. `Ollama preload failed` means Ollama is not running,
+the model is not pulled, or it does not fit next to TensorFlow; a smaller model can be chosen with
+`OLLAMA_MODEL=llama3.2:1b` (pull it first). The sentence falls back to the plain words whenever Ollama fails.
+
 **Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/action_3word_noface.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
 
 **No-face models (current code).** `main.py` now extracts **258 features per frame** (MediaPipe Pose + Hands, no face) with `asl_features.py`. This file must be the same one the model was trained with: the 3-word Colab notebook writes it next to the model (`asl_features.py` and `model_meta.json` are downloaded together with `action_3word_noface.h5`). A model trained on the old 1662-feature Holistic layout (such as the original `models/action.h5`) is rejected at startup with an explanatory error; it needs the previous version of this code or retraining. `main.py` also checks that the model's window length (`SEQUENCE_LENGTH`) and number of outputs (`ACTIONS`) fit.
