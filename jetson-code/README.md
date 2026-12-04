@@ -1,3 +1,12 @@
+## Start/stop operation
+
+The first GPIO2 button press starts video, MediaPipe overlay and recognition together.
+The second press stops streaming and submits accepted words to Ollama.
+The app recognizes from connection start. No positioning phase or START control is needed.
+Reflash the matching two-press ESP32 firmware if the board currently runs the three-press version.
+Enable the viewer and overlay with `PREVIEW_HTTP=1 PREVIEW_LANDMARKS=1`, and sentence generation
+with `SENTENCE_LLM=1`. Both 36-word model files remain available via `MODEL_PATH`.
+
 # Jetson Orin Nano Super ASL Glasses Pipeline (PoC)
 
 This folder contains the Jetson-side code for the ESP32 glasses project.
@@ -277,49 +286,6 @@ OLLAMA_HOST_URL=http://127.0.0.1:11434 \
 python3 main.py
 ```
 
-`models/asl_36word_new/asl_36word_new.h5` recognizes the same 36 signs plus idle and was trained
-with the full MediaPipe Hands model (Hands complexity 1, Pose complexity 0). `main.py` reads this
-from its `model_meta.json`, so do not set `HANDS_COMPLEXITY`. Its deployment threshold is also 0.8.
-The full Hands model costs more per frame than the old profile, so compare the preview's sampling
-rate on the Jetson. To try it, change only `MODEL_PATH`:
-
-```bash
-PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_new/asl_36word_new.h5 \
-FRAME_STRIDE=1 \
-PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=0 \
-OLLAMA_HOST_URL=http://127.0.0.1:11434 \
-python3 main.py
-```
-
-### Glasses button
-
-The ESP32 waits at startup. Press the external GPIO2 button to start the H.264 stream
-and run ASL recognition on the Jetson. Press it again to close the connection and finish
-the sentence. When Ollama is enabled, the Jetson sends the stored words to Ollama on disconnect.
-The next press starts a new stream.
-
-Run with Ollama writing the sentence (on the Nano host, start Ollama instead of stopping it):
-
-```bash
-sudo systemctl start ollama
-ollama list                       # llama3.2:3b must be listed (ollama pull llama3.2:3b needs internet)
-nmcli connection up ASLHotspot
-docker start -ai asl_infer
-cd /workspace/group-project-team-narm/jetson-code
-PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_old/asl_36word_old.h5 \
-FRAME_STRIDE=1 \
-QUALITY_GATE=0 REQUIRE_CURRENT_HAND=1 \
-PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=1 \
-SENTENCE_LLM=1 OLLAMA_HOST_URL=http://127.0.0.1:11434 \
-python3 main.py
-```
-
-The log should say `[sentence] Ollama loaded`. `Ollama preload failed` means Ollama is not running,
-the model is not pulled, or it does not fit next to TensorFlow; a smaller model can be chosen with
-`OLLAMA_MODEL=llama3.2:1b` (pull it first). The sentence falls back to the plain words whenever Ollama fails.
-
 **Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/action_3word_noface.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
 
 **No-face models (current code).** `main.py` now extracts **258 features per frame** (MediaPipe Pose + Hands, no face) with `asl_features.py`. This file must be the same one the model was trained with: the 3-word Colab notebook writes it next to the model (`asl_features.py` and `model_meta.json` are downloaded together with `action_3word_noface.h5`). A model trained on the old 1662-feature Holistic layout (such as the original `models/action.h5`) is rejected at startup with an explanatory error; it needs the previous version of this code or retraining. `main.py` also checks that the model's window length (`SEQUENCE_LENGTH`) and number of outputs (`ACTIONS`) fit.
@@ -465,7 +431,7 @@ Runtime inference does not require WAN. **Provisioning** the Jetson/container (D
 - **`TCP_IDLE_TIMEOUT_SEC`** (default `10`) — reconnect after this many seconds without receiving any bytes; partial headers and payloads survive shorter pauses. A `[tcp] receive stalled` warning identifies the byte position where input paused. This does not repair a stalled camera or Wi-Fi link.
 - **`PREVIEW_HTTP`** (default `0`) — if `1`, start a local MJPEG preview server (browser view of the decoded stream)
 - **`PREVIEW_PORT`** (default `8000`) — port for the MJPEG preview server
-- **`PREVIEW_MAX_SENTENCE`** (default `12`) — max number of recognized words stored for the preview and sentence generation
+- **`PREVIEW_MAX_SENTENCE`** (default `5`) — max number of gloss tokens shown in the preview “sentence” bar
 - **`PREVIEW_FPS`** (default `15`) — maximum preview JPEG encoding rate; the web viewer requests up to 15 images per second, one at a time
 - **`PREVIEW_WIDTH`** (default `640`) — preview width in pixels; frames are shrunk before color conversion and JPEG encoding (`0` keeps the decoded size)
 - **`PREVIEW_JPEG_QUALITY`** (default `75`) — preview JPEG quality

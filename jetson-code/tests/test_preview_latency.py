@@ -94,13 +94,6 @@ class PreviewFreshnessTests(unittest.TestCase):
         self.assertEqual(state.api_state()["top"], "")
         self.assertEqual(state.api_state()["confidence"], 0.0)
 
-    def test_clear_candidate_hides_last_guess(self):
-        state = LatestState(actions=["water", "_idle"])
-        state.set_inference(np.array([0.9, 0.1]), None)
-        self.assertEqual(state.api_state()["top"], "water")
-        state.clear_candidate()
-        self.assertEqual(state.api_state()["top"], "")
-
     def test_disabled_overlay_does_not_reencode_matching_frame(self):
         state = LatestState(actions=[])
         frame = np.zeros((36, 64, 3), dtype=np.uint8)

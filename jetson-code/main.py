@@ -136,15 +136,6 @@ class LatestState:
     last_gloss_ts: float = 0.0
     gloss_seq: int = 0  # bumped on every new gloss or clear, so a worker can tell the list changed
 
-    def clear_candidate(self) -> None:
-        """Clear the previous stream's prediction and overlay for a new connection."""
-        with self._lock:
-            self.latest_probs = None
-            self.latest_quality_reason = None
-            self.latest_landmarks = None
-            self.version += 1
-            self.preview_version += 1
-
     def update_frame(self, frame_bgr: np.ndarray) -> None:
         with self._lock:
             self.latest_frame_bgr = frame_bgr.copy()
@@ -427,7 +418,7 @@ def start_sentence_worker(latest: LatestState, jobs: "queue.Queue") -> None:
             latest.set_english(text, seq)
 
     threading.Thread(target=work, name="sentence-llm", daemon=True).start()
-    print("[sentence] stream stop sends the stored words")
+    print("[sentence] worker on; a stream-button stop sends the stored words")
 
 
 def main() -> None:
@@ -617,7 +608,8 @@ def main() -> None:
     ).start()
 
     # The glasses button opens and closes the camera connection. Stop sends the stored words
-    # to Ollama. finish_stream holds the id of a stream that still needs its words sent.
+    # to Ollama; start drops any words that were never sent. finish_stream holds the id of a
+    # stream that has stopped and still needs its words sent.
     sentence_jobs: "queue.Queue" = queue.Queue()
     finish_lock = threading.Lock()
     finish_stream: dict = {"id": None}
@@ -627,7 +619,6 @@ def main() -> None:
             finishing = finish_stream["id"] is not None
         if not finishing:
             latest.drop_unsent_glosses()
-        latest.clear_candidate()
         print(f"[sentence] stream {stream_id} started")
 
     def on_stream_disconnect(stream_id: int) -> None:
