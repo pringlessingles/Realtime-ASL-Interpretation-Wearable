@@ -3,7 +3,7 @@ r"""Test an exported ASL model with a local webcam (Python 3.10 or 3.11).
 Examples from the repository root:
     .\.venv\Scripts\python.exe jetson-code/live_local.py --check
     .\.venv\Scripts\python.exe jetson-code/live_local.py
-    .\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_32word_test1/asl_32word_test1.h5
+    .\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_36word_old/asl_36word_old.h5 --words cant eat need pain
 
 Defaults to test3 and its exported recognition settings. The preview shows
 tracked landmarks, the top three guesses, and the last accepted sign.
@@ -28,6 +28,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0; try 1 for another camera).")
     parser.add_argument("--check", action="store_true", help="Load and validate the model without opening the camera.")
+    parser.add_argument(
+        "--words", nargs="+", metavar="SIGN", default=[],
+        help="Signs to test individually. Space starts and scores each attempt.",
+    )
     return parser.parse_args()
 
 
@@ -39,6 +43,16 @@ def next_sample_deadline(deadline: float, now: float, interval: float) -> float:
     if following <= now:
         following += interval
     return following
+
+
+def word_result(target: str, accepted: list[str]) -> str:
+    if not accepted:
+        return "Missed"
+    if accepted == [target]:
+        return "Correct"
+    if target in accepted:
+        return "Recognized with extra detections"
+    return "Wrong sign"
 
 
 def draw_landmarks(bgr, keypoints) -> None:
@@ -93,6 +107,10 @@ def main() -> int:
 
     meta = load_model_meta(str(model_path))
     actions = list(meta["actions"])
+    targets = [word.lower().replace("'", "").replace("’", "") for word in args.words]
+    unknown = sorted({word for word in targets if word not in actions or word.startswith("_")})
+    if unknown:
+        raise ValueError(f"Signs unavailable in {model_path.stem}: {', '.join(unknown)}")
     window = int(meta["window"])
     frame_size = tuple(int(v) for v in meta["frame_size"])
     mp_meta = meta.get("mediapipe") or {}   # the MediaPipe settings the model was trained with
@@ -126,6 +144,19 @@ def main() -> int:
     cap = None
     infer = None
     title = f"ASL laptop test - {model_path.stem}"
+
+    def new_infer():
+        return HolisticLSTMInfer(
+            model=model, actions=actions, sequence_length=window,
+            threshold=float(meta["threshold"]), stable_n=int(meta["stable_n"]),
+            model_complexity=int(mp_meta.get("pose_complexity", meta.get("model_complexity", 0))),
+            hands_complexity=mp_meta.get("hands_complexity"),
+            min_detection_confidence=float(mp_meta.get("min_detection_confidence", 0.5)),
+            min_tracking_confidence=float(mp_meta.get("min_tracking_confidence", 0.5)),
+            repeat_reset=int(meta["repeat_reset"]), min_hand_frac=float(meta["min_hand_frac"]),
+            frame_size=frame_size, predict_fn=predict,
+        )
+
     try:
         cap = cv2.VideoCapture(args.camera)
         if not cap.isOpened():
@@ -133,18 +164,15 @@ def main() -> int:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
         cap.set(cv2.CAP_PROP_FPS, float(meta["capture_fps"]))
-        infer = HolisticLSTMInfer(
-            model=model, actions=actions, sequence_length=window,
-            threshold=float(meta["threshold"]), stable_n=int(meta["stable_n"]),
-            model_complexity=int(mp_meta.get("pose_complexity", meta["model_complexity"])),
-            hands_complexity=mp_meta.get("hands_complexity"),
-            min_detection_confidence=float(mp_meta.get("min_detection_confidence", 0.5)),
-            min_tracking_confidence=float(mp_meta.get("min_tracking_confidence", 0.5)),
-            repeat_reset=int(meta["repeat_reset"]), min_hand_frac=float(meta["min_hand_frac"]),
-            frame_size=frame_size, predict_fn=predict,
-        )
+        infer = new_infer() if not targets else None
         print("Keep your upper body and both hands visible. Press Q or Esc to quit.", flush=True)
         print("Frames are unmirrored, matching training. Predictions stay on this device.", flush=True)
+        if targets:
+            print("Press Space to start. After warm-up, sign the target once, then press Space to score.", flush=True)
+        target_index = attempts = correct = 0
+        accepted = []
+        result = ""
+        started_at = 0.0
         sample_interval = 1.0 / sample_fps
         next_sample = time.monotonic()
         last_sample = None
@@ -159,7 +187,7 @@ def main() -> int:
                 raise RuntimeError("The webcam stopped returning frames.")
             bgr = prepare_frame(bgr, frame_size)
             now = time.monotonic()
-            if now >= next_sample:
+            if infer is not None and now >= next_sample:
                 if last_sample is not None:
                     elapsed = max(now - last_sample, 1e-6)
                     measured_interval = elapsed if measured_interval is None else 0.9 * measured_interval + 0.1 * elapsed
@@ -174,18 +202,32 @@ def main() -> int:
                     latest_gloss = f"{prediction.gloss} ({prediction.confidence:.0%})"
                     latest_gloss_time = time.monotonic()
                     print(f"[gloss] {latest_gloss}", flush=True)
+                    if targets:
+                        accepted.append(prediction.gloss)
 
-            draw_landmarks(bgr, infer.last_keypoints)
+            if infer is not None:
+                draw_landmarks(bgr, infer.last_keypoints)
             raw = "Waiting for enough hand frames"
-            if samples < window:
-                raw = f"Warming up: {samples}/{window} frames"
+            if infer is None:
+                raw = "Ready for next attempt"
+            elif samples < window:
+                raw = f"Hold still: warming up {samples}/{window} frames"
             elif infer.last_probs is not None:
                 best = int(np.argmax(infer.last_probs))
                 raw = f"Candidate: {actions[best]} ({infer.last_probs[best]:.0%})"
             stable = latest_gloss if time.monotonic() - latest_gloss_time < 5 else "--"
             rate = f"Sampling: {measured_fps:.1f}/{sample_fps:g} fps" if measured_fps else "Starting camera"
             lines = [model_path.stem, raw, f"Last accepted: {stable}", rate]
-            if infer.last_probs is not None:
+            if targets:
+                lines.append(f"Target: {targets[target_index]}")
+                if infer is not None:
+                    lines.append(f"Accepted: {' '.join(accepted) or '--'}")
+                    lines.append("Space: score" if samples >= window else "Start signing when warm-up ends")
+                else:
+                    if result:
+                        lines.append(result)
+                    lines.append("Space: start")
+            elif infer.last_probs is not None:
                 best_three = np.argsort(infer.last_probs)[-3:][::-1]
                 lines.extend(f"Guess {rank}: {actions[i]} ({infer.last_probs[i]:.0%})" for rank, i in enumerate(best_three, 1))
             lines.append("Q / Esc: quit")
@@ -196,10 +238,32 @@ def main() -> int:
                 cv2.putText(bgr, text, point, cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 0, 0), 4, cv2.LINE_AA)
                 cv2.putText(bgr, text, point, cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 1, cv2.LINE_AA)
             cv2.imshow(title, bgr)
-            if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), ord("Q"), 27):
                 break
             if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
+            if targets and key == ord(" "):
+                if infer is None:
+                    infer = new_infer()
+                    accepted.clear()
+                    samples = 0
+                    latest_gloss, latest_gloss_time = "--", 0.0
+                    last_sample = measured_interval = measured_fps = None
+                    started_at = next_sample = time.monotonic()
+                    print(f"[word] Target: {targets[target_index]}", flush=True)
+                elif samples >= window:
+                    target = targets[target_index]
+                    verdict = word_result(target, accepted)
+                    attempts += 1
+                    correct += int(accepted == [target])
+                    result = f"Last attempt ({target}): {verdict}"
+                    trial_fps = samples / max(time.monotonic() - started_at, 1e-6)
+                    print(f"[word] Accepted: {' '.join(accepted) or '(none)'}", flush=True)
+                    print(f"[word] {result} | {trial_fps:.1f} sampled fps | Correct: {correct}/{attempts}", flush=True)
+                    infer.close()
+                    infer = None
+                    target_index = (target_index + 1) % len(targets)
     finally:
         if infer is not None:
             infer.close()
