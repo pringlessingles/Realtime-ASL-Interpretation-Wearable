@@ -54,31 +54,17 @@ after installing Python 3.11 (the first command assumes the standard per-user in
 .\.venv\Scripts\python.exe jetson-code/live_local.py
 ```
 
-The webcam tester defaults to `asl_32word_test3`: 32 signs plus `_idle`, a `30 x 258` input,
-33 outputs, and 15 fps sampling. Press **Q** or **Esc** in the preview to quit.
-To compare older models, select one explicitly:
+The default is `asl_32word_test1`. Press **Q** or **Esc** in the preview to quit. To test the second model:
 
 ```powershell
-.\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_32word_test1/asl_32word_test1.h5
 .\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_32word_test2/asl_32word_test2.h5
 ```
 
 Add `--camera 1` if the default webcam does not open. The tester uses the exported metadata,
 feature normalizer, hand gate and stability rules from the Jetson inference code. It samples
-unmirrored webcam frames at the model's effective frame rate and displays raw body and hand
-landmarks, the current candidate and top three probabilities, the last accepted sign, and the
-measured sampling rate. Keep the upper body and both hands visible. At 15 fps, the initial
-window fills in about two seconds; eight agreeing windows make the first accepted sign
-possible after about 2.5 seconds. Return to a neutral pose for 2 to 3 seconds between attempts.
-For test3, try **yes, no, help, water, and doctor** five times each, then rest for 15 seconds
-and note any unwanted accepted signs. For comparisons, use shared signs such as yes, no,
-and help in the same order; test1 and test2 do not support water or doctor.
-
-Test3 supports: allergy, arm, back, bathroom, breathe, chest, cold, cough, dizzy, doctor,
-dont_understand, family, fever, head, help, hot, left, leg, medicine, no, right, sick, stomach,
-strong, thank_you, throat, vomit, wait, want, water, worse, and yes. `_idle` means resting
-or between signs and produces no accepted word. Each model's `model_meta.json` lists its signs.
-
+unmirrored webcam frames at the model's effective frame rate and displays the current candidate,
+last accepted sign and measured sampling rate. Keep the upper body and both hands visible;
+allow about two seconds to fill the initial window, and return to a neutral pose between signs.
 `--check` only verifies model loading and a synthetic inference, without opening the camera;
 it does not measure recognition accuracy. Laptop timing is separate from Jetson timing.
 
@@ -234,7 +220,123 @@ python3 -c "import av; print('av', av.__version__)"
 
 ## Model file and `MODEL_PATH`
 
-**Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/asl_32word_test1/asl_32word_test1.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
+The default model is now `models/asl_36word_old/asl_36word_old.h5`. It recognizes
+36 signs plus idle, including CAN'T, EAT, NEED and PAIN. Its exported settings are
+30 frames, 640 x 360, stability 8, hand fraction 0.6,
+repeat reset 15, and Pose/Hands complexity 0 with detection/tracking confidence 0.5.
+The deployment acceptance threshold is tuned to 0.8 (the training export used 0.7).
+The browser also hides raw guesses below 80%; these guesses still precede stability filtering.
+Deployment defaults to `STRICT_CONFIDENCE=0`, matching the laptop's original
+acceptance rule: eight agreeing winners and threshold confidence on the final window.
+Set `STRICT_CONFIDENCE=1` to require confidence on every window.
+Both live entry points default to a basic current-hand check. A currently detected
+hand is required, but cropped fingers or a partially visible torso do not block prediction.
+`REQUIRE_CURRENT_HAND=0` disables this check in `main.py` for diagnosis.
+The stricter `QUALITY_GATE=1` is optional and defaults off. It requires reliable shoulders,
+five visible upper-body landmarks and 18 in-frame points of one hand.
+Rejected frames clear the agreement streak but preserve the existing window through brief dropouts.
+The preview shows the reason when a check blocks recognition.
+Tracking and recognition history reset when the stream changes or successive
+processed source frames are more than `INFER_MAX_GAP_SEC=1.0` seconds apart.
+Each reset needs a fresh 30-frame window before recognition resumes.
+Both `main.py` and `live_local.py` use the same feature extractor, compiled model call,
+model metadata and acceptance implementation. The webcam samples 30 FPS down to 15 FPS.
+The Jetson's native 15 FPS stream processes every frame available after `FRAME_STRIDE`
+and queue eviction; decode-completion jitter no longer causes a second sampling pass.
+Neither repeats frames to compensate for slow processing. Keep `FRAME_STRIDE=1` on
+the Jetson. The parallel Pose/Hands optimization uses the same solvers as the laptop.
+Both entry points enable TensorFlow GPU memory growth before loading the model.
+The `features` timing includes quality checks and normalization for measuring overhead on the Jetson.
+
+Ollama preloads with an empty chat instead of generating an example sentence. The log says
+`Ollama loaded` only after a successful preload, and `Ollama generation completed` only
+after receiving nonempty generated text. Failed requests still use plain words.
+Both preload and generation use `OLLAMA_NUM_CTX=2048` by default to bound context memory.
+The request timeout remains 20 seconds. This setting reduces context allocation but
+does not guarantee the model fits in available memory or generates within the deadline.
+
+For the same 80% threshold on the PC, run `live_local.py` from this branch with its
+adjacent model and metadata. The earlier training/testing branch export uses 70%.
+Use a Python 3.10 or 3.11 environment with `requirements-local.txt`:
+
+```powershell
+python jetson-code/live_local.py --model jetson-code/models/asl_36word_old/asl_36word_old.h5
+```
+The deployed ESP32 supplies 15 FPS, so the application defaults to `FRAME_STRIDE=1`
+to match the model's effective 15 FPS. The metadata's stride 2 applies to its
+30 FPS training recordings. Keep the exported metadata unchanged beside the model.
+
+Run inside the existing host-networked container:
+
+```bash
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_old/asl_36word_old.h5 \
+FRAME_STRIDE=1 \
+PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=0 \
+OLLAMA_HOST_URL=http://127.0.0.1:11434 \
+python3 main.py
+```
+
+`models/asl_36word_new/asl_36word_new.h5` recognizes the same 36 signs plus idle and was trained
+with the full MediaPipe Hands model (Hands complexity 1, Pose complexity 0). `main.py` reads this
+from its `model_meta.json`, so do not set `HANDS_COMPLEXITY`. Its deployment threshold is also 0.8.
+The full Hands model costs more per frame than the old profile, so compare the preview's sampling
+rate on the Jetson. To try it, change only `MODEL_PATH`:
+
+```bash
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_new/asl_36word_new.h5 \
+FRAME_STRIDE=1 \
+PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=0 \
+OLLAMA_HOST_URL=http://127.0.0.1:11434 \
+python3 main.py
+```
+
+### Glasses button: three presses
+
+| Press | Glasses | Jetson | Web viewer |
+|---|---|---|---|
+| 1 | connect and stream video | MediaPipe overlay, ASL classification off | "Camera on, model off" |
+| 2 | send the control frame `ASLCTL START` on the same connection | model on for frames received after it | "Translating" |
+| 3 | close the connection | send the stored words to Ollama | "Writing the sentence...", then the sentence |
+
+The next press starts over at press 1. The control frame uses the normal framing:
+`[len:u32be]["ASLCTL START"]` (length 12). After a dropped connection, a new connection starts in
+positioning, so the glasses resend `ASLCTL START` if they were on press 2.
+
+Rebuild and flash `esp32-p4` in H.264 TCP mode for the three-press firmware.
+This firmware waits for the first press at startup, including when an older sdkconfig
+enabled auto-start. Only its sender task writes video and control messages to the socket.
+Set `PREVIEW_HTTP=1 PREVIEW_LANDMARKS=1 INFER_ON_CONNECT=0 SENTENCE_LLM=1` for the full flow.
+The ASL weights are preloaded at application startup, but positioning runs only MediaPipe:
+no ASL prediction, recognition window, or stored words are produced before press 2.
+
+Glasses firmware that does not send `ASLCTL START` yet never turns the model on. For that firmware set
+`INFER_ON_CONNECT=1`, which runs the model from the moment the stream connects (the old two-press behavior).
+`tools/pc_replay.py` acts out the cycle: `--position` seconds of video only, then `ASLCTL START`, then the clips.
+
+Run with Ollama writing the sentence (on the Nano host, start Ollama instead of stopping it):
+
+```bash
+sudo systemctl start ollama
+ollama list                       # llama3.2:3b must be listed (ollama pull llama3.2:3b needs internet)
+nmcli connection up ASLHotspot
+docker start -ai asl_infer
+cd /workspace/group-project-team-narm/jetson-code
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_36word_old/asl_36word_old.h5 \
+FRAME_STRIDE=1 \
+QUALITY_GATE=0 REQUIRE_CURRENT_HAND=1 \
+PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=1 \
+SENTENCE_LLM=1 OLLAMA_HOST_URL=http://127.0.0.1:11434 \
+python3 main.py
+```
+
+The log should say `[sentence] Ollama loaded`. `Ollama preload failed` means Ollama is not running,
+the model is not pulled, or it does not fit next to TensorFlow; a smaller model can be chosen with
+`OLLAMA_MODEL=llama3.2:1b` (pull it first). The sentence falls back to the plain words whenever Ollama fails.
+
+**Supported for this stack:** an `.h5` trained with the no-face notebook, e.g. `jetson-code/models/action_3word_noface.h5` (saved and loaded with **TensorFlow 2.15.1 / Keras 2.15** as used above). The older `jetson-code/models/action.h5` is the legacy 1662-feature Holistic model and no longer runs with the current `main.py` (see below).
 
 **No-face models (current code).** `main.py` now extracts **258 features per frame** (MediaPipe Pose + Hands, no face) with `asl_features.py`. This file must be the same one the model was trained with: the 3-word Colab notebook writes it next to the model (`asl_features.py` and `model_meta.json` are downloaded together with `action_3word_noface.h5`). A model trained on the old 1662-feature Holistic layout (such as the original `models/action.h5`) is rejected at startup with an explanatory error; it needs the previous version of this code or retraining. `main.py` also checks that the model's window length (`SEQUENCE_LENGTH`) and number of outputs (`ACTIONS`) fit.
 
@@ -243,7 +345,7 @@ python3 -c "import av; print('av', av.__version__)"
 Typical run for the 3-word model (everything else comes from `models/model_meta.json`):
 
 ```bash
-MODEL_PATH=.../jetson-code/models/asl_32word_test1/asl_32word_test1.h5 python3 main.py
+MODEL_PATH=.../jetson-code/models/action_3word_noface.h5 python3 main.py
 ```
 
 The first run may download MediaPipe's pose landmark model (`pose_landmark_lite.tflite`), so the Nano needs internet once (or the file already in the MediaPipe package folder).
@@ -253,7 +355,7 @@ Other `.h5` files under `models/` are not validated for this README’s pinned e
 Set the absolute path inside the container, e.g.:
 
 ```bash
-export MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5
+export MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5
 ```
 
 ## Wi-Fi / networking (ESP32)
@@ -364,7 +466,7 @@ Runtime inference does not require WAN. **Provisioning** the Jetson/container (D
 
 **Required:**
 
-- **`MODEL_PATH`** — path to the trained LSTM model (a no-face `.h5` such as `models/asl_32word_test1/asl_32word_test1.h5`; 258 features per frame)
+- **`MODEL_PATH`** — path to the trained LSTM model (a no-face `.h5` such as `models/action_3word_noface.h5`; 258 features per frame)
 
 **Optional:**
 
@@ -376,14 +478,16 @@ Runtime inference does not require WAN. **Provisioning** the Jetson/container (D
 - **`DECODED_QUEUE_SIZE`** (default `2`) — latest decoded RGB frames retained
   for inference
 - **`STATS_INTERVAL_SEC`** (default `5`) — pipeline performance log interval
-- **`TCP_RCVBUF_BYTES`** (default `524288`) — optional larger TCP receive buffer for the ingest socket (`tcp_ingest_server.py`, `decode_jpeg_tcp.py`)
+- **`TCP_IDLE_TIMEOUT_SEC`** (default `10`) — reconnect after this many seconds without receiving any bytes; partial headers and payloads survive shorter pauses. A `[tcp] receive stalled` warning identifies the byte position where input paused. This does not repair a stalled camera or Wi-Fi link.
 - **`PREVIEW_HTTP`** (default `0`) — if `1`, start a local MJPEG preview server (browser view of the decoded stream)
 - **`PREVIEW_PORT`** (default `8000`) — port for the MJPEG preview server
-- **`PREVIEW_MAX_SENTENCE`** (default `12`) — max number of stored words per phrase; the glasses button stops the stream, sends them to Ollama, and clears them
-- **`PREVIEW_FPS`** (default `15`) — max refresh rate of the preview page (decoding and inference are not limited by this)
+- **`PREVIEW_MAX_SENTENCE`** (default `5`) — max number of gloss tokens shown in the preview “sentence” bar
+- **`PREVIEW_FPS`** (default `15`) — maximum preview JPEG encoding rate; the web viewer requests up to 15 images per second, one at a time
 - **`PREVIEW_WIDTH`** (default `640`) — preview width in pixels; frames are shrunk before color conversion and JPEG encoding (`0` keeps the decoded size)
 - **`PREVIEW_JPEG_QUALITY`** (default `75`) — preview JPEG quality
 - **`PREVIEW_LANDMARKS`** (default `1`) — draw the MediaPipe skeleton (pose and hands) on the preview
+- **`PREVIEW_LANDMARK_MAX_AGE_MS`** (default `250`) — allow a recent skeleton over the newest video; age is measured from the source frame's decode time, including inference queue/processing time. Older skeletons are hidden. This affects only the display.
+- **`H264_THREAD_TYPE`**, **`H264_THREADS`** (defaults `SLICE`, `2`) — decoder threading shared with `standalone_preview.py`. Slice threading avoids buffering future frames for frame-level parallelism. `AUTO` with `0` threads restores automatic frame/slice threading for comparison.
 The next settings default to the value in `model_meta.json` next to the model; the default in brackets is only used when the meta file has no value.
 
 - **`MODEL_COMPLEXITY`** (meta `model_complexity`, else `0`) — MediaPipe Pose/Hands complexity: `0` fastest, `1`, `2` slowest. The model must see the same landmarks it was trained on, so only change this if you retrain with the same value
@@ -409,7 +513,7 @@ From `jetson-code/`:
 cd /workspace/group-project-team-narm/jetson-code
 PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
 PAYLOAD_FORMAT=h264 \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5 \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5 \
 python3 main.py
 ```
 
@@ -424,7 +528,7 @@ Run with preview enabled:
 ```bash
 cd /workspace/group-project-team-narm/jetson-code
 PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python \
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5 \
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5 \
 PREVIEW_HTTP=1 PREVIEW_PORT=8000 \
 python3 main.py
 ```
@@ -437,33 +541,21 @@ Then open the preview page in a browser:
 What the page shows: the decoded video (every frame, not only the ones the model has processed),
 the MediaPipe skeleton, the recognized-word sentence bar, and the per-class probability bars. The video
 is shrunk to `PREVIEW_WIDTH` and refreshed at most `PREVIEW_FPS` times per second, and each frame is
-JPEG-encoded once and shared by all open tabs. Probabilities update at the model's own rate.
-Skeletons are drawn only when they belong to the exact frame currently displayed. An older
-skeleton is omitted instead of trailing the live video. If inference is slower than capture,
-the skeleton can appear intermittently or be absent while video continues. This changes only
-the preview overlay, not the model inputs or predictions.
+JPEG-encoded once and shared by all open tabs. The web viewer requests `/api/frame.jpg` one image
+at a time, waiting for download and image decode before requesting another. Slow viewers skip to
+the newest available image, avoiding an accumulating MJPEG playback backlog. `/stream.mjpg` remains
+available for older clients. Reload the browser page after updating to activate the new viewer.
+
+Skeleton and probabilities update at the model's own rate. The skeleton is allowed a small processing
+offset (up to `PREVIEW_LANDMARK_MAX_AGE_MS` from its source frame), then hidden until a recent result
+arrives. Video continues independently. The Live indicator clears after two seconds without a decoded
+frame. Neither timestamp measures camera capture age; camera/network buffering can precede decoding.
+The main app finishes TensorFlow graph warm-up before accepting video.
 
 Camera-only check (no model, no TensorFlow): `python3 standalone_preview.py` serves the same kind of
 page on port 8000 and prints a `[stats] decoded=...fps rx=...Mbps` line every 5 seconds. Options:
 `--width`, `--fps`, `--quality`, `--tcp-port`, `--http-port`. Never open the TCP port (5000) in a
 browser; it is only for the ESP32.
-
-### Low-latency decoding
-
-Both `main.py` and `standalone_preview.py` default to `H264_THREAD_TYPE=SLICE` and
-`H264_THREADS=2`. Slice threading works within a frame instead of holding frames to decode
-several in parallel. Streams without multiple slices may use only one decoding thread.
-`H264_THREADS=0` lets FFmpeg choose the thread count. For comparison with the old behavior,
-use `H264_THREAD_TYPE=AUTO H264_THREADS=0`; AUTO/FRAME can add frame buffering.
-
-The main app warms its TensorFlow graph before accepting video. Text/probability changes do
-not trigger another JPEG of an unchanged image. Model selection, sampling, landmark extraction,
-and recognition rules are unchanged. Compressed H.264 access units remain ordered.
-
-These changes address software buffering and rendering overhead. They do not establish measured
-camera-to-screen latency: the existing `[stats] latency` starts after payload reception and excludes
-capture, transmission, and browser display. Check sustained throughput and camera-to-screen delay
-on the Jetson; smaller decode buffers cannot compensate for an overloaded decoder.
 
 Notes:
 
@@ -492,7 +584,7 @@ echo 'export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python' >> ~/.bashrc
 source ~/.bashrc
 
 python3 -c "import tensorflow, mediapipe, cv2, av; print('deps ok')"
-MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/asl_32word_test1/asl_32word_test1.h5 python3 main.py
+MODEL_PATH=/workspace/group-project-team-narm/jetson-code/models/action_3word_noface.h5 python3 main.py
 ```
 
 ## Expected output

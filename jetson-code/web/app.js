@@ -9,7 +9,7 @@
   var firstState = true;
 
   // Show only a word the model is fairly sure about; below this the headline stays "Ready".
-  var SHOW_MIN = 0.4;
+  var SHOW_MIN = 0.8;
 
   function pretty(word) { return word.replace(/_/g, " "); }
 
@@ -138,13 +138,29 @@
 
   // ---------------------------------------------------------------- state from the Nano
 
+  var PHASE_TEXT = {
+    idle: "Press the glasses button to start the camera.",
+    positioning: "Camera on, model off: get into frame, then press the button to start translating.",
+    translating: "Translating: sign now. Press the button when you are done.",
+    interpreting: "Writing the sentence..."
+  };
+
   function render(s) {
+    var phaseEl = $("phase");
+    var phaseText = PHASE_TEXT[s.phase] || "";   // an older Nano build sends no phase
+    phaseEl.textContent = phaseText;
+    phaseEl.className = "phase " + (s.phase || "");
+    phaseEl.hidden = !phaseText;
+
     pill.className = "pill " + (s.has_frame ? "live" : "wait");
     pillText.textContent = s.has_frame ? "Live" : "Waiting";
     pairedTag.hidden = !s.paired;
     fps.textContent = s.fps ? s.fps.toFixed(0) + " fps" : "-- fps";
 
-    var hasSign = s.top && s.confidence >= SHOW_MIN;
+    var qualityHint = $("qualityHint");
+    qualityHint.textContent = s.quality_reason || "";
+    qualityHint.hidden = !s.quality_reason;
+    var hasSign = !s.quality_reason && s.top && s.confidence >= SHOW_MIN;
     top.textContent = hasSign ? pretty(s.top) : "Ready";
     top.className = "top-word" + (hasSign ? "" : " idle");
     pct.textContent = hasSign ? Math.round(s.confidence * 100) + "%" : "";
@@ -207,6 +223,44 @@
     });
   });
 
+  // Fetch the newest JPEG only after the previous one has been decoded. A slow
+  // phone never builds a stream of old JPEGs in its HTTP/browser buffers.
+  var frameSeq = "", frameUrl = null;
+  async function pullFrame() {
+    if (document.visibilityState === "hidden") {
+      setTimeout(pullFrame, 500);
+      return;
+    }
+    var started = performance.now(), pause = 67, nextUrl = null;
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 2000);
+    try {
+      var response = await fetch("/api/frame.jpg?after=" + encodeURIComponent(frameSeq), {
+        cache: "no-store", credentials: "same-origin", signal: controller.signal
+      });
+      if (response.status === 403) { window.location.reload(); return; }
+      if (response.status !== 204) {
+        if (!response.ok) throw new Error("preview HTTP " + response.status);
+        nextUrl = URL.createObjectURL(await response.blob());
+        var image = new Image();
+        image.src = nextUrl;
+        await image.decode();
+        $("stream").src = nextUrl;
+        if (frameUrl) URL.revokeObjectURL(frameUrl);
+        frameUrl = nextUrl;
+        nextUrl = null;
+        frameSeq = response.headers.get("X-Frame-Sequence") || "";
+      }
+    } catch (_error) {
+      pause = 500;  // retry after a temporary Wi-Fi loss without reloading the page
+    } finally {
+      clearTimeout(timer);
+      if (nextUrl) URL.revokeObjectURL(nextUrl);
+      setTimeout(pullFrame, Math.max(0, pause - (performance.now() - started)));
+    }
+  }
+
+  pullFrame();
   renderDebug();
   poll();
 })();

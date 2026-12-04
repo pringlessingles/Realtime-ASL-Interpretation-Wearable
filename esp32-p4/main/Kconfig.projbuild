@@ -22,8 +22,7 @@ menu "Camera Streaming Configuration"
         config EXAMPLE_JETSON_H264
             bool "Send H.264 over TCP to Jetson"
             help
-                Length-prefixed H.264 TCP sender. Streaming starts when the
-                stream button is pressed after startup.
+                Original length-prefixed H.264 TCP sender with a stream button.
     endchoice
 
     config EXAMPLE_HTTP_PORT
@@ -73,13 +72,21 @@ menu "Camera Streaming Configuration"
 
     config EXAMPLE_STREAM_BUTTON_GPIO
         int "Stream toggle button GPIO"
-        default 2
+        default 35
         range 0 54
         help
             GPIO number for the button. Each press toggles streaming on or off.
-            Wire a normally open momentary switch from this GPIO to GND.
-            The firmware enables the internal pull-up. The default uses the
-            Waveshare ESP32-P4-WIFI6 expansion pin labeled 2.
+            Uses an internal pull-up: wire a momentary switch from this GPIO to GND.
+            GPIO35 is the onboard BOOT button on Waveshare ESP32-P4-WIFI6.
+            Release BOOT during reset, then press it after the ready log appears.
+
+    config EXAMPLE_AUTOSTART_STREAM
+        bool "Start streaming automatically after Wi-Fi connects"
+        default y
+        help
+            Start the camera stream automatically after networking is ready.
+            The configured button can still stop and restart the stream.
+            Leave disabled for first press = start, second press = stop.
 
     config EXAMPLE_FRAME_WIDTH
         int "Frame width (MJPEG output / Jetson capture)"

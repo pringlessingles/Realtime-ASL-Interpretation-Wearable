@@ -5,7 +5,7 @@ Examples from the repository root:
     .\.venv\Scripts\python.exe jetson-code/live_local.py
     .\.venv\Scripts\python.exe jetson-code/live_local.py --model jetson-code/models/asl_36word_old/asl_36word_old.h5 --words cant eat need pain
 
-Defaults to test3 and its exported recognition settings. The preview shows
+Defaults to the deployed 36-word old-profile model and its recognition settings. The preview shows
 tracked landmarks, the top three guesses, and the last accepted sign.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ import sys
 import time
 
 
-DEFAULT_MODEL_PATH = Path(__file__).resolve().parent / "models/asl_32word_test3/asl_32word_test3.h5"
+DEFAULT_MODEL_PATH = Path(__file__).resolve().parent / "models/asl_36word_old/asl_36word_old.h5"
 
 
 def parse_args() -> argparse.Namespace:
@@ -24,7 +24,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model", type=Path,
         default=DEFAULT_MODEL_PATH,
-        help="Exported .h5 file; model_meta.json must be in the same folder (default: test3).",
+        help="Exported .h5 file; model_meta.json must be in the same folder (default: asl_36word_old).",
     )
     parser.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0; try 1 for another camera).")
     parser.add_argument("--check", action="store_true", help="Load and validate the model without opening the camera.")
@@ -35,14 +35,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def next_sample_deadline(deadline: float, now: float, interval: float) -> float:
-    """Advance a due deadline without drift; skip missed slots, never replay a frame."""
-    slots = int((now - deadline) / interval) + 1
-    following = deadline + slots * interval
-    # Division can round down at an exact slot boundary.
-    if following <= now:
-        following += interval
-    return following
+from holistic_lstm_infer import next_sample_deadline
 
 
 def word_result(target: str, accepted: list[str]) -> str:
@@ -103,8 +96,12 @@ def main() -> int:
     import numpy as np
     import tensorflow as tf
 
-    from holistic_lstm_infer import FEATURE_DIM, HolisticLSTMInfer, load_model_meta, prepare_frame, validate_model
+    from holistic_lstm_infer import (
+        FEATURE_DIM, HolisticLSTMInfer, load_model_meta, prepare_frame, validate_model,
+        configure_gpu_memory,
+    )
 
+    configure_gpu_memory(tf)
     meta = load_model_meta(str(model_path))
     actions = list(meta["actions"])
     targets = [word.lower().replace("'", "").replace("’", "") for word in args.words]
@@ -215,6 +212,8 @@ def main() -> int:
             elif infer.last_probs is not None:
                 best = int(np.argmax(infer.last_probs))
                 raw = f"Candidate: {actions[best]} ({infer.last_probs[best]:.0%})"
+            if infer is not None and infer.last_quality_reason:
+                raw = infer.last_quality_reason
             stable = latest_gloss if time.monotonic() - latest_gloss_time < 5 else "--"
             rate = f"Sampling: {measured_fps:.1f}/{sample_fps:g} fps" if measured_fps else "Starting camera"
             lines = [model_path.stem, raw, f"Last accepted: {stable}", rate]

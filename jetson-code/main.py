@@ -10,7 +10,10 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from holistic_lstm_infer import FEATURE_DIM, HolisticLSTMInfer, load_model_meta, validate_model
+from holistic_lstm_infer import (
+    FEATURE_DIM, HolisticLSTMInfer, load_model_meta, validate_model,
+    configure_gpu_memory,
+)
 from tcp_ingest_server import PayloadFrame, TCPIngestServer
 
 
@@ -24,11 +27,62 @@ def env_float(name: str, default: float) -> float:
     return float(value) if value else default
 
 
+# The glasses send a control message as an ordinary [len:u32be][payload] frame on the same TCP
+# connection as the video. An H.264 access unit starts with 00 00 00 01 and a JPEG with FF D8, so
+# a payload starting with this text can never be mistaken for a video frame.
+CONTROL_PREFIX = b"ASLCTL "
+
+
+def parse_control(payload: bytes) -> Optional[str]:
+    """Return the command of a control frame ("START"), or None for a video frame."""
+    if not payload.startswith(CONTROL_PREFIX) or len(payload) > 64:
+        return None
+    return payload[len(CONTROL_PREFIX):].strip(b" \r\n\0").decode("ascii", "replace").upper()
+
+
+class InferenceGate:
+    """Decides which received frames go to the model: the glasses button's three-press cycle.
+
+    Press 1 opens the camera connection. Video only, so the signer can get into frame.
+    Press 2 sends the control frame b"ASLCTL START". Frames received after it go to the model.
+    Press 3 closes the connection. The stored words go to the sentence step (Ollama).
+    always_on=True (INFER_ON_CONNECT=1) runs the model from the moment the stream connects,
+    for glasses firmware that does not send the control frame yet.
+    """
+
+    def __init__(self, always_on: bool = False) -> None:
+        self.always_on = always_on
+        self._lock = threading.Lock()
+        self._stream_id: Optional[int] = None
+        self._since = 0.0
+
+    def start(self, stream_id: int, received_ts: float) -> bool:
+        """Turn the model on for this stream. False if it was already on."""
+        with self._lock:
+            if self._stream_id == stream_id:
+                return False
+            self._stream_id, self._since = stream_id, received_ts
+            return True
+
+    def is_on(self, stream_id: int) -> bool:
+        if self.always_on:
+            return True
+        with self._lock:
+            return self._stream_id == stream_id
+
+    def allows(self, stream_id: int, received_ts: float) -> bool:
+        """Frames already queued when START arrived are still positioning video."""
+        if self.always_on:
+            return True
+        with self._lock:
+            return self._stream_id == stream_id and received_ts >= self._since
+
+
 class FrameSampler:
     """Keep every Nth decoded frame.
 
     The model is trained on every 2nd frame of 30 fps video (15 fps). The glasses stream is about
-    30 fps, so FRAME_STRIDE=2 gives the model the same timing it was trained on. The stride is
+    15 fps, so FRAME_STRIDE=1 supplies the same target rate. The stride is
     applied to arriving frames (before the queue that drops frames when inference is slow), so it
     does not depend on how fast inference runs. Set FRAME_STRIDE=1 to use every frame.
     """
@@ -51,7 +105,7 @@ def env_bool(name: str, default: bool) -> bool:
 
 
 DEFAULT_MODEL_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "models", "asl_32word_test1", "asl_32word_test1.h5"
+    os.path.dirname(os.path.abspath(__file__)), "models", "asl_36word_old", "asl_36word_old.h5"
 )
 
 
@@ -83,31 +137,27 @@ def model_settings(meta: dict) -> dict:
         frame_size = (int(meta["frame_size"][0]), int(meta["frame_size"][1]))
     else:
         frame_size = None
-    # MediaPipe settings the model was trained with (model_meta.json "mediapipe"). Older models only
-    # have "model_complexity"; they get the original setup (same complexity, 0.5 / 0.5).
     mp_meta = meta.get("mediapipe") or {}
     pose_complexity = int(mp_meta.get("pose_complexity", meta.get("model_complexity", 0)))
-    hands_meta = mp_meta.get("hands_complexity")
-    hands_complexity = os.environ.get("HANDS_COMPLEXITY")
-    hands_complexity = (
-        int(hands_complexity) if hands_complexity else (None if hands_meta is None else int(hands_meta))
-    )
+    hands_complexity = mp_meta.get("hands_complexity")
+    hands_env = os.environ.get("HANDS_COMPLEXITY")
+    if hands_env:
+        hands_complexity = int(hands_env)
     return {
         "actions": actions,
-        "pose_complexity": env_int("MODEL_COMPLEXITY", pose_complexity),
-        "hands_complexity": hands_complexity,
-        "min_detection_confidence": env_float(
-            "MP_MIN_DETECTION", float(mp_meta.get("min_detection_confidence", 0.5))
-        ),
-        "min_tracking_confidence": env_float(
-            "MP_MIN_TRACKING", float(mp_meta.get("min_tracking_confidence", 0.5))
-        ),
         "sequence_length": env_int("SEQUENCE_LENGTH", int(meta.get("window", 30))),
         "stable_n": env_int("STABLE_N", int(meta.get("stable_n", 10))),
         "threshold": env_float("THRESHOLD", float(meta.get("threshold", 0.5))),
         "min_hand_frac": env_float("MIN_HAND_FRAC", float(meta.get("min_hand_frac", 0.6))),
-        "frame_stride": env_int("FRAME_STRIDE", int(meta.get("frame_stride", 2))),
+        # Exported frame_stride describes 30 fps training footage. The deployed sender is 15 fps.
+        "frame_stride": env_int("FRAME_STRIDE", 1),
         "model_complexity": env_int("MODEL_COMPLEXITY", pose_complexity),
+        "hands_complexity": None if hands_complexity is None else int(hands_complexity),
+        "min_detection_confidence": float(mp_meta.get("min_detection_confidence", 0.5)),
+        "min_tracking_confidence": float(mp_meta.get("min_tracking_confidence", 0.5)),
+        "repeat_reset": env_int("REPEAT_RESET", int(meta.get("repeat_reset", 15))),
+        "strict_confidence": env_bool("STRICT_CONFIDENCE", False),
+        "sample_fps": float(meta.get("effective_fps", 15.0)),
         "frame_size": frame_size,
     }
 
@@ -121,23 +171,52 @@ class LatestState:
     latest_frame_rgb: Optional[np.ndarray] = None
     latest_sentence: List[str] = field(default_factory=list)
     latest_probs: Optional[np.ndarray] = None
+    latest_quality_reason: Optional[str] = None
     latest_landmarks: Optional[dict] = None
     # Bumped on every change so the preview can skip re-encoding unchanged data.
     version: int = 0
     # JPEG rendering changes only for a new image or a matching overlay.
     preview_version: int = 0
+    landmark_max_age_sec: float = 0.25
+    latest_landmarks_ts: float = 0.0
+    latest_frame_ts: float = 0.0
+    latest_stream_id: int = 0
     # Web viewer: the English sentence for the current gloss list, infer fps, and when the last gloss came in.
     english: str = ""
     infer_fps: float = 0.0
     last_gloss_ts: float = 0.0
     gloss_seq: int = 0  # bumped on every new gloss or clear, so a worker can tell the list changed
+    # Button cycle shown by the web viewer: idle -> positioning (press 1) -> translating (press 2)
+    # -> interpreting (press 3, while Ollama writes the sentence) -> idle.
+    phase: str = "idle"
+
+    def set_phase(self, phase: str) -> None:
+        with self._lock:
+            self.phase = phase
+            self.version += 1
+
+    def end_interpreting(self) -> None:
+        """The sentence step is done. Leaves a newer phase (the next press) alone."""
+        with self._lock:
+            if self.phase == "interpreting":
+                self.phase = "idle"
+                self.version += 1
+
+    def clear_candidate(self) -> None:
+        """Forget the last stream's guess and skeleton, so positioning shows no stale word."""
+        with self._lock:
+            self.latest_probs = None
+            self.latest_quality_reason = None
+            self.latest_landmarks = None
+            self.version += 1
+            self.preview_version += 1
 
     def update_frame(self, frame_bgr: np.ndarray) -> None:
         with self._lock:
             self.latest_frame_bgr = frame_bgr.copy()
             self.version += 1
 
-    def update_frame_rgb(self, frame_rgb: np.ndarray) -> None:
+    def update_frame_rgb(self, frame_rgb: np.ndarray, *, stream_id: int = 0) -> None:
         """Store the newest decoded frame without copying or converting it.
 
         Called from the decode thread for every frame, so the preview shows
@@ -145,23 +224,35 @@ class LatestState:
         """
         with self._lock:
             self.latest_frame_rgb = frame_rgb
-            self.latest_landmarks = None
+            self.latest_frame_ts = time.monotonic()
+            if stream_id != self.latest_stream_id:
+                self.latest_landmarks = None
+            self.latest_stream_id = stream_id
             self.version += 1
             self.preview_version += 1
 
     def set_inference(
         self, probs: Optional[np.ndarray], landmarks: Optional[dict],
         *, frame_rgb: Optional[np.ndarray] = None,
+        frame_ts: Optional[float] = None, stream_id: int = 0,
+        quality_reason: Optional[str] = None,
     ) -> None:
         with self._lock:
             self.latest_probs = None if probs is None else np.array(probs, copy=True)
-            # Inference must never overwrite the live image or paint an older
-            # skeleton onto a newer one. Both threads share this exact array.
+            self.latest_quality_reason = quality_reason
+            # Inference takes longer than a camera frame on the Nano. Permit a
+            # recent skeleton, with age measured from its source frame rather
+            # than completion, without holding back the live video.
+            source_ts = frame_ts
+            if source_ts is None and frame_rgb is self.latest_frame_rgb:
+                source_ts = self.latest_frame_ts
             if (
-                frame_rgb is not None and frame_rgb is self.latest_frame_rgb
+                source_ts is not None and stream_id == self.latest_stream_id
+                and 0 <= time.monotonic() - source_ts <= self.landmark_max_age_sec
                 and (landmarks is not None or self.latest_landmarks is not None)
             ):
                 self.latest_landmarks = landmarks
+                self.latest_landmarks_ts = source_ts
                 self.preview_version += 1
             self.version += 1
 
@@ -221,16 +312,18 @@ class LatestState:
         with self._lock:
             top, conf = "", 0.0
             if self.latest_probs is not None:
-                for name, p in zip(self.actions, self.latest_probs):
-                    if name != "_idle" and float(p) > conf:
-                        top, conf = name, float(p)
+                best = int(np.argmax(self.latest_probs))
+                if not self.actions[best].startswith("_"):
+                    top, conf = self.actions[best], float(self.latest_probs[best])
             return {
                 "glosses": list(self.latest_sentence),
                 "english": self.english,
                 "top": top,
                 "confidence": round(conf, 3),
-                "has_frame": self.latest_frame_rgb is not None,
+                "quality_reason": self.latest_quality_reason,
+                "has_frame": self.latest_frame_rgb is not None and time.monotonic() - self.latest_frame_ts < 2.0,
                 "fps": round(self.infer_fps, 1),
+                "phase": self.phase,
             }
 
     def preview_snapshot(self) -> tuple:
@@ -239,6 +332,9 @@ class LatestState:
         The frame array is shared, not copied; callers must only read it.
         """
         with self._lock:
+            if self.latest_landmarks is not None and time.monotonic() - self.latest_landmarks_ts > self.landmark_max_age_sec:
+                self.latest_landmarks = None
+                self.preview_version += 1
             return (
                 self.preview_version,
                 self.latest_frame_rgb,
@@ -264,6 +360,8 @@ class DecodedWorkFrame:
     rgb: np.ndarray
     received_ts: float
     stream_id: int = 0
+    decoded_ts: float = field(default_factory=time.monotonic)
+    classify: bool = True
 
 
 @dataclass
@@ -372,17 +470,18 @@ def start_sentence_worker(latest: LatestState, jobs: "queue.Queue") -> None:
     decode and inference are never blocked either way.
     """
     try:
-        from gloss_to_sentence import gloss_to_sentence
+        from gloss_to_sentence import gloss_to_sentence, preload_ollama
     except Exception as exc:
         print(f"[sentence] disabled (gloss_to_sentence not importable): {exc!r}")
         return
 
     def work() -> None:
-        # Load the model into memory now, so the first real sentence does not pay the 5-10 s load.
+        # Preload without generation. A fallback string is not proof of a working model.
         try:
             started = time.monotonic()
-            gloss_to_sentence(["water", "want"])
-            print(f"[sentence] model warm-up {time.monotonic() - started:.1f}s")
+            ready = preload_ollama()
+            status = "Ollama loaded" if ready else "Ollama preload failed; sentences will use plain words if requests fail"
+            print(f"[sentence] {status} ({time.monotonic() - started:.1f}s)")
         except Exception as exc:
             print(f"[sentence] warm-up failed: {exc!r}")
         while True:
@@ -394,9 +493,11 @@ def start_sentence_worker(latest: LatestState, jobs: "queue.Queue") -> None:
                 print(f"[sentence] failed: {exc!r}")
             print(f"[sentence] {' '.join(glosses)} -> {text}")
             latest.set_english(text, seq)
+            if jobs.empty():
+                latest.end_interpreting()
 
     threading.Thread(target=work, name="sentence-llm", daemon=True).start()
-    print("[sentence] worker on; a stream-button stop sends the stored words")
+    print("[sentence] worker on; the third button press (stream stop) sends the stored words")
 
 
 def main() -> None:
@@ -413,7 +514,7 @@ def main() -> None:
     payload_format = env_str("PAYLOAD_FORMAT", "h264").strip().lower()
     stats_interval = env_int("STATS_INTERVAL_SEC", 5)
 
-    # Default: the 32-word model shipped next to this file; MODEL_PATH overrides it.
+    # Default: the 36-word old-profile model; MODEL_PATH overrides it.
     model_path = env_str("MODEL_PATH", DEFAULT_MODEL_PATH)
     if not os.path.isfile(model_path):
         raise RuntimeError(f"Model file not found: {model_path}. Set MODEL_PATH to a trained LSTM .h5 file.")
@@ -425,6 +526,7 @@ def main() -> None:
 
     import tensorflow as tf
 
+    configure_gpu_memory(tf)
     model = tf.keras.models.load_model(model_path, compile=False)
     # Stop early with a clear message if the model was trained on a different feature set or word list.
     validate_model(model, settings["sequence_length"], settings["actions"])
@@ -446,16 +548,19 @@ def main() -> None:
         sequence_length=settings["sequence_length"],
         threshold=settings["threshold"],
         stable_n=settings["stable_n"],
-        model_complexity=settings["pose_complexity"],
+        model_complexity=settings["model_complexity"],
         hands_complexity=settings["hands_complexity"],
         min_detection_confidence=settings["min_detection_confidence"],
         min_tracking_confidence=settings["min_tracking_confidence"],
         infer_width=env_int("INFER_WIDTH", 640),
-        repeat_reset=env_int("REPEAT_RESET", 15),
+        repeat_reset=settings["repeat_reset"],
         min_hand_frac=settings["min_hand_frac"],
         frame_size=settings["frame_size"],
         parallel=env_bool("PARALLEL_MEDIAPIPE", True),
         predict_fn=fast_predict,
+        strict_confidence=settings["strict_confidence"],
+        quality_gate=env_bool("QUALITY_GATE", False),
+        require_current_hand=env_bool("REQUIRE_CURRENT_HAND", True),
     )
     print(
         f"[main] model={model_path} settings from "
@@ -465,12 +570,10 @@ def main() -> None:
         f"[main] actions={','.join(settings['actions'])} window={settings['sequence_length']} "
         f"frame_stride={settings['frame_stride']} frame_size={settings['frame_size']} "
         f"threshold={settings['threshold']} stable_n={settings['stable_n']} "
-        f"min_hand_frac={settings['min_hand_frac']}"
-    )
-    print(
-        f"[main] mediapipe pose_complexity={settings['pose_complexity']} "
-        f"hands_complexity={settings['hands_complexity'] if settings['hands_complexity'] is not None else 'same as pose'} "
-        f"min_detection={settings['min_detection_confidence']} min_tracking={settings['min_tracking_confidence']}"
+        f"min_hand_frac={settings['min_hand_frac']} model_complexity={settings['model_complexity']} "
+        f"hands_complexity={settings['hands_complexity']} repeat_reset={settings['repeat_reset']}"
+        f" strict_confidence={settings['strict_confidence']} sample_fps={settings['sample_fps']} "
+        f"quality_gate={infer.quality_gate} require_current_hand={infer.require_current_hand}"
     )
     if payload_format == "jpeg":
         from decode_jpeg import JpegPayloadDecoder
@@ -494,7 +597,10 @@ def main() -> None:
         maxsize=env_int("DECODED_QUEUE_SIZE", 2)
     )
     stats = PipelineStats()
-    latest = LatestState(actions=settings["actions"], max_sentence=preview_max_sentence)
+    latest = LatestState(
+        actions=settings["actions"], max_sentence=preview_max_sentence,
+        landmark_max_age_sec=max(0.0, env_float("PREVIEW_LANDMARK_MAX_AGE_MS", 250.0)) / 1000.0,
+    )
 
     if preview_http:
         try:
@@ -533,7 +639,26 @@ def main() -> None:
             print(f"[preview] disabled (failed to start): {exc!r}")
             preview_http = False
 
+    # Press 1 streams video only; the control frame from press 2 turns the model on.
+    gate = InferenceGate(always_on=env_bool("INFER_ON_CONNECT", False))
+    print(
+        "[button] model runs from stream start (INFER_ON_CONNECT=1)" if gate.always_on
+        else "[button] press 1: video only, press 2: model on, press 3: stop and write the sentence"
+    )
+
+    def on_control(frame: PayloadFrame, command: str) -> None:
+        if command == "START":
+            if gate.start(frame.stream_id, frame.received_ts):
+                latest.set_phase("translating")
+                print(f"[button] stream {frame.stream_id}: model on")
+        else:
+            print(f"[button] ignored unknown control command {command!r}")
+
     def on_payload(frame: PayloadFrame) -> None:
+        command = parse_control(frame.payload)
+        if command is not None:
+            on_control(frame, command)
+            return
         stats.add("payloads")
         stats.add("payload_bytes", len(frame.payload))
         if payload_format == "h264":
@@ -563,13 +688,17 @@ def main() -> None:
                 stats.add("decoded")
                 if preview_http:
                     # Show every decoded frame; do not wait for inference.
-                    latest.update_frame_rgb(decoded.rgb)
+                    latest.update_frame_rgb(decoded.rgb, stream_id=payload.stream_id)
+                classify = gate.allows(payload.stream_id, payload.received_ts)
+                if not classify and not (preview_http and preview_landmarks):
+                    continue
                 if not sampler.keep():
                     continue  # skipped by FRAME_STRIDE; the model only sees every Nth frame
                 work = DecodedWorkFrame(
                     rgb=decoded.rgb,
                     received_ts=payload.received_ts,
                     stream_id=payload.stream_id,
+                    classify=classify,
                 )
                 if put_latest(decoded_q, work):
                     stats.add("decoded_drops")
@@ -580,8 +709,9 @@ def main() -> None:
         daemon=True,
     ).start()
 
-    # The glasses button opens and closes the camera connection. Stop sends the stored words
-    # to Ollama; start drops any words that were never sent. finish_stream holds the id of a
+    # The glasses button opens the camera connection (press 1), turns the model on with a control
+    # frame (press 2) and closes the connection (press 3). Stop sends the stored words to Ollama;
+    # start drops any words that were never sent. finish_stream holds the id of a
     # stream that has stopped and still needs its words sent.
     sentence_jobs: "queue.Queue" = queue.Queue()
     finish_lock = threading.Lock()
@@ -592,23 +722,29 @@ def main() -> None:
             finishing = finish_stream["id"] is not None
         if not finishing:
             latest.drop_unsent_glosses()
+        latest.clear_candidate()
+        latest.set_phase("translating" if gate.always_on else "positioning")
         print(f"[sentence] stream {stream_id} started")
 
     def on_stream_disconnect(stream_id: int) -> None:
         with finish_lock:
             finish_stream["id"] = stream_id
+        # Only a stream that reached press 2 can have words to interpret.
+        latest.set_phase("interpreting" if gate.is_on(stream_id) else "idle")
         print(f"[sentence] stream {stream_id} stopped")
 
     def finish_stopped_stream() -> None:
         pending = latest.take_glosses()
         if pending is None:
-            print("[sentence] button stop with no stored words")
+            latest.end_interpreting()
+            print("[sentence] stream ended with no stored words")
             return
         if env_bool("SENTENCE_LLM", True):
             sentence_jobs.put(pending)
         else:
             seq, glosses = pending
             latest.set_english(" ".join(glosses), seq)
+            latest.end_interpreting()
         print(f"[sentence] sending {' '.join(pending[1])}")
 
     server = TCPIngestServer(
@@ -617,6 +753,7 @@ def main() -> None:
         on_frame=on_payload,
         on_connect=on_stream_connect,
         on_disconnect=on_stream_disconnect,
+        idle_timeout=env_float("TCP_IDLE_TIMEOUT_SEC", 10.0),
     )
     threading.Thread(
         target=server.serve_forever,
@@ -640,6 +777,11 @@ def main() -> None:
         f"payload_queue={payload_q.maxsize}, decoded_queue={decoded_q.maxsize}"
     )
 
+    inference_stream_id = None
+    last_frame_ts = None
+    max_frame_gap = env_float("INFER_MAX_GAP_SEC", 1.0)
+    if not np.isfinite(settings["sample_fps"]) or settings["sample_fps"] <= 0:
+        raise ValueError("The model's effective_fps must be finite and positive.")
     try:
         while True:
             try:
@@ -676,8 +818,19 @@ def main() -> None:
                 # The next press already started a new stream. Send the previous words first.
                 finish_stopped_stream()
 
+            if inference_stream_id is not None and (
+                work.stream_id != inference_stream_id
+                or (last_frame_ts is not None and work.decoded_ts - last_frame_ts > max_frame_gap)
+            ):
+                infer.reset()
+                print("[infer] reset tracking and recognition history after stream change or frame gap")
+            inference_stream_id = work.stream_id
+            last_frame_ts = work.decoded_ts
+            # FRAME_STRIDE already samples the camera stream before this queue.
+            # Decode-completion times can bunch together after network jitter.
+            # Process each surviving frame instead of sampling those arrival times.
             try:
-                prediction = infer.push_frame(work.rgb)
+                prediction = infer.push_frame(work.rgb, classify=work.classify)
             except Exception as exc:
                 print(f"[infer] frame failed: {exc!r}")
                 continue
@@ -685,7 +838,11 @@ def main() -> None:
             if preview_http:
                 try:
                     landmarks = infer.preview_landmarks() if preview_landmarks else None
-                    latest.set_inference(infer.last_probs, landmarks, frame_rgb=work.rgb)
+                    latest.set_inference(
+                        infer.last_probs, landmarks, frame_rgb=work.rgb,
+                        frame_ts=work.decoded_ts, stream_id=work.stream_id,
+                        quality_reason=infer.last_quality_reason,
+                    )
                 except Exception:
                     pass
 

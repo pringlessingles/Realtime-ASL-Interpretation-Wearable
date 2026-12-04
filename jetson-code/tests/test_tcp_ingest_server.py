@@ -10,10 +10,47 @@ from unittest.mock import MagicMock, patch
 JETSON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(JETSON_DIR))
 
-from tcp_ingest_server import H264Frame, PayloadFrame, TCPIngestServer
+from tcp_ingest_server import H264Frame, PayloadFrame, TCPIngestServer, _recv_exact
 
 
 class TCPIngestServerTests(unittest.TestCase):
+    def test_partial_header_and_payload_survive_poll_timeouts_in_same_stream(self):
+        payload = b"first payload"
+        header = struct.pack(">I", len(payload))
+        receiver = MagicMock()
+        receiver.__enter__.return_value = receiver
+        receiver.recv.side_effect = [
+            header[:2], socket.timeout(), header[2:],
+            payload[:3], socket.timeout(), payload[3:],
+            struct.pack(">I", 4), b"next",
+        ]
+        frames, events = [], []
+
+        def receive(frame):
+            frames.append(frame)
+            if len(frames) == 2:
+                server.stop()
+
+        server = TCPIngestServer(
+            on_frame=receive, on_connect=lambda i: events.append(("connect", i)),
+            on_disconnect=lambda i: events.append(("disconnect", i)),
+        )
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        listener.accept.return_value = (receiver, ("esp32", 10001))
+        with patch("tcp_ingest_server.socket.socket", return_value=listener):
+            server.serve_forever()
+        self.assertEqual([f.payload for f in frames], [payload, b"next"])
+        self.assertEqual([f.stream_id for f in frames], [1, 1])
+        self.assertEqual(events, [("connect", 1), ("disconnect", 1)])
+
+    def test_idle_limit_still_releases_a_dead_sender(self):
+        receiver = MagicMock()
+        receiver.recv.side_effect = socket.timeout()
+        with patch("tcp_ingest_server.time.monotonic", side_effect=[0.0, 11.0]):
+            with self.assertRaisesRegex(ConnectionError, "no TCP bytes"):
+                _recv_exact(receiver, 4, idle_timeout=10.0)
+
     def test_button_stop_and_restart_creates_new_stream(self):
         """A closed ESP connection must not prevent the next button press."""
         first_sender, first_receiver = socket.socketpair()

@@ -11,28 +11,28 @@ The checked-in defaults select **Send H.264 over TCP to Jetson** with:
 - Wi-Fi SSID `ASLHotspot`, password `YourStrongPassphrase`
 - Jetson `10.42.0.1:5000`
 - Native OV5647 capture at **1920x1080**, with a **15 FPS** capture output target and no resize
-- **GPIO2** as the active-low input for the external stream button
+- **GPIO35**, the onboard **BOOT** button, as the active-low stream toggle
+- **Start streaming automatically after Wi-Fi connects** enabled
 
-Power the board off, then wire a normally open momentary switch between the
-header pin labeled `2` and `GND`. The firmware enables GPIO2's internal pull-up.
-The onboard BOOT button is used to enter the bootloader.
-[Waveshare board schematic, page 2](https://files.waveshare.com/wiki/ESP32-P4-WIFI6/ESP32-P4-WIFI6-datasheet.pdf#page=2)
+GPIO35 is connected to BOOT in the [Waveshare schematic, page 1](https://files.waveshare.com/wiki/ESP32-P4-WIFI6/ESP32-P4-WIFI6-datasheet.pdf).
+Release BOOT during reset so the board boots normally. The firmware connects
+and starts streaming automatically after Wi-Fi is ready. Press BOOT to stop
+streaming and close the TCP connection; press it again to restart. An external
+momentary switch may instead connect the configured GPIO to GND; the firmware
+enables its internal pull-up. Choose a free pin if changing the GPIO.
 
-Start `jetson-code/main.py` on the Jetson. After Wi-Fi connects and the firmware
-prints `ready`, press the external button to start streaming. Press it again to
-stop streaming and close the TCP connection. Each press toggles the stream.
-Once streaming starts, expect `connected to Jetson at 10.42.0.1:5000` and
+Start `jetson-code/main.py` on the Jetson before powering or resetting the board. After building
+and flashing, expect `connected to Jetson at 10.42.0.1:5000`, followed by
 `stats:` lines every five seconds. Approximately 15 FPS is the demo throughput
-target. Measured throughput depends on the hardware and network.
+target; measured throughput depends on the hardware and network.
 
 The sensor stays in its native 1080p30 mode. The video driver delivers every
 other frame, so encoding and streaming run at 15 FPS. The Jetson defaults to
 `FRAME_STRIDE=1` to use every delivered frame and match the model's 15 FPS training.
 
-Existing local `sdkconfig` values override defaults. Before rebuilding an
-existing checkout, set **Stream toggle button GPIO** to **2** in
-`idf.py menuconfig` and check the streaming mode, network settings, and
-resolution.
+Existing local `sdkconfig` values override defaults. Check the streaming mode,
+network settings, GPIO, resolution, and enabled autostart in `idf.py menuconfig`
+before rebuilding an existing checkout.
 
 ## Browser H.264 mode
 
@@ -102,8 +102,9 @@ Set these menu items:
    - Wi-Fi SSID and password (2.4 GHz).
 2. **Camera Streaming Configuration**
    - Under **Streaming mode**, select **Send H.264 over TCP to Jetson** for the demo.
-   - Set Jetson IP **10.42.0.1**, TCP port **5000**, button GPIO **2**,
-     capture dimensions **1920x1080**, and capture frame rate **15**.
+   - Set Jetson IP **10.42.0.1**, TCP port **5000**, button GPIO **35**,
+     capture dimensions **1920x1080**, and capture frame rate **15**. Enable
+     **Start streaming automatically after Wi-Fi connects**.
    - For direct browser playback, select **Serve browser H.264 stream (native
      capture)** and adjust its HTTP port and H.264 settings if needed.
    - To restore MJPEG, select **Serve browser MJPEG stream**. Set **Frame width
@@ -153,9 +154,8 @@ The resize helper can also be checked on a computer with GCC, from `esp32-p4`:
     idf.py build
     idf.py -p <PORT> flash monitor
 
-In Jetson mode, wait for the ESP32 to join Wi-Fi and print `ready`, then press
-the external button to start or stop the stream. In an alternate browser mode,
-open the printed URL.
+After the ESP32 joins Wi-Fi, it automatically starts the Jetson stream. Press
+BOOT to stop and again to restart. In an alternate browser mode, open the printed URL.
 
 Open logs without flashing with `idf.py -p <PORT> monitor`; exit with Ctrl+].
 
@@ -223,3 +223,15 @@ latency measurements separately. Use both lines when tuning:
 Do not discard encoded P-frames to reduce latency. Decode every H.264 access
 unit in order and drop only fully decoded RGB frames. The Jetson implementation
 in this repository follows that rule.
+# Three-press Jetson workflow
+
+In H.264 TCP mode, flash the updated `main/h264_stream_main.c` firmware for this cycle:
+
+1. Start the camera stream for positioning. The Jetson draws MediaPipe landmarks.
+2. Send `ASLCTL START` on the existing TCP connection to start ASL recognition.
+3. Stop the stream. The Jetson submits accepted words to Ollama.
+
+Startup waits for a button press, regardless of an older auto-start setting.
+On a network reconnect during recognition, the sender resends the START command.
+The Jetson requires `INFER_ON_CONNECT=0 PREVIEW_HTTP=1 PREVIEW_LANDMARKS=1 SENTENCE_LLM=1`.
+

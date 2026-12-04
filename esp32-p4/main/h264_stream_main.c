@@ -92,6 +92,7 @@ static SemaphoreHandle_t s_available_buffers;
 static TaskHandle_t s_stream_task_handle;
 /* Desired button state is separate from cancellation of the current session. */
 static volatile bool s_streaming;
+static volatile bool s_inference_requested;
 static volatile bool s_stop_requested;
 static volatile bool s_capture_running;
 static volatile int s_sock = -1;
@@ -705,6 +706,7 @@ static void run_connection(stream_ctx_t *ctx, int sock) {
   uint32_t sent_frames = 0;
   uint64_t sent_bytes = 0;
   int64_t stats_start_us = esp_timer_get_time();
+  bool control_sent = false;
 
   while (!s_stop_requested) {
     encoded_frame_t frame;
@@ -712,8 +714,17 @@ static void run_connection(stream_ctx_t *ctx, int sock) {
       continue;
     }
 
-    esp_err_t ret =
-        send_frame(sock, ctx->encoded_buffer[frame.index], frame.len);
+    /* Only the sender task writes the socket, so control bytes cannot split a
+     * video payload. A new connection resends START after a network reconnect. */
+    esp_err_t ret = ESP_OK;
+    if (s_inference_requested && !control_sent) {
+      static const uint8_t start_command[] = "ASLCTL START";
+      ret = send_frame(sock, start_command, sizeof(start_command) - 1);
+      control_sent = ret == ESP_OK;
+    }
+    if (ret == ESP_OK) {
+      ret = send_frame(sock, ctx->encoded_buffer[frame.index], frame.len);
+    }
     int64_t sent_us = esp_timer_get_time();
     video_fb_return(ctx, frame.index);
     if (ret != ESP_OK) {
@@ -831,10 +842,17 @@ static void button_task(void *arg) {
 
     if (level == 0) {
       if (!s_streaming) {
+        s_inference_requested = false;
         s_streaming = true;
+        ESP_LOGI(TAG, "press 1: positioning camera");
         xTaskNotifyGive(stream_handle);
+      } else if (!s_inference_requested) {
+        s_inference_requested = true;
+        ESP_LOGI(TAG, "press 2: start recognition");
       } else {
         s_streaming = false;
+        s_inference_requested = false;
+        ESP_LOGI(TAG, "press 3: stop and interpret");
         s_stop_requested = true;
         int sock = s_sock;
         if (sock >= 0) {
@@ -898,6 +916,6 @@ void app_main(void) {
            CONFIG_EXAMPLE_FRAME_FPS, CONFIG_EXAMPLE_JETSON_IP,
            CONFIG_EXAMPLE_JETSON_PORT, CONFIG_EXAMPLE_STREAM_BUTTON_GPIO);
 
-  ESP_LOGI(TAG, "press GPIO %d button to start streaming",
+  ESP_LOGI(TAG, "press GPIO %d: position camera, start recognition, stop and interpret",
            CONFIG_EXAMPLE_STREAM_BUTTON_GPIO);
 }

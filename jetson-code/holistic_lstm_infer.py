@@ -18,6 +18,45 @@ FEATURE_DIM = F.FEATURE_DIM
 # Classes whose name starts with this are "no sign" classes (the training notebook's `_idle`).
 IDLE_PREFIX = "_"
 
+def next_sample_deadline(deadline: float, now: float, interval: float) -> float:
+    """Advance the sampling schedule past now without replaying missed frames."""
+    slots = int((now - deadline) / interval) + 1
+    following = deadline + slots * interval
+    if following <= now:
+        following += interval
+    return following
+
+
+def configure_gpu_memory(tf) -> None:
+    """Leave unused GPU memory available for other processes, including Ollama."""
+    for gpu in tf.config.list_physical_devices("GPU"):
+        tf.config.experimental.set_memory_growth(gpu, True)
+
+
+def landmark_quality_reason(raw: np.ndarray) -> Optional[str]:
+    """Check existing landmarks without running another detector or changing model features."""
+    if not np.isfinite(raw).all():
+        return "Invalid landmarks"
+    pose = raw[F.POSE_SLICE].reshape(F.POSE_COUNT, 4)
+    shoulders = pose[[F.L_SHOULDER, F.R_SHOULDER]]
+    if (
+        np.any(shoulders[:, 3] < F.POSE_VISIBILITY_MIN)
+        or np.any(shoulders[:, :2] < 0)
+        or np.any(shoulders[:, :2] > 1)
+        or np.linalg.norm(shoulders[0, :2] - shoulders[1, :2]) <= 1e-3
+    ):
+        return "Keep both shoulders visible"
+    if np.count_nonzero(pose[[0, 11, 12, 13, 14, 15, 16], 3] >= F.POSE_VISIBILITY_MIN) < 5:
+        return "Keep upper body visible"
+    for part in (F.HAND_A_SLICE, F.HAND_B_SLICE):
+        hand = raw[part].reshape(F.HAND_COUNT, 3)
+        if not np.any(hand):
+            continue
+        inside = np.all((hand[:, :2] >= 0) & (hand[:, :2] <= 1), axis=1)
+        if np.count_nonzero(inside) >= 18:
+            return None
+    return "Keep a hand fully in view"
+
 
 def extract_keypoints(pose_result, hands_result) -> np.ndarray:
     """Raw 258-value keypoints from MediaPipe Pose and Hands results (see asl_features.py);
@@ -100,6 +139,9 @@ class ParallelDetector:
             self.det.close()
         finally:
             self._pool.shutdown(wait=False)
+
+    def reset(self) -> None:
+        self.det.reset()
 
 
 def validate_model(model, sequence_length: int, actions: Sequence[str]) -> None:
@@ -206,6 +248,9 @@ class HolisticLSTMInfer:
         frame_size: Optional[Tuple[int, int]] = None,
         parallel: bool = True,
         predict_fn: Optional[Callable[[np.ndarray], object]] = None,
+        strict_confidence: bool = False,
+        quality_gate: bool = False,
+        require_current_hand: bool = True,
     ) -> None:
         """
         model_complexity: MediaPipe Pose complexity (and Hands too unless hands_complexity is given).
@@ -222,6 +267,12 @@ class HolisticLSTMInfer:
             and resized to it before MediaPipe, exactly like the training clips.
         parallel: run MediaPipe Pose and Hands in two threads (same result, less wall time).
         predict_fn: optional fast callable x -> probabilities (e.g. a tf.function); default model(x).
+        strict_confidence: require a currently visible hand and threshold confidence on every
+            agreeing window, clearing the streak when either condition fails.
+        quality_gate: accept only with reliable shoulders, upper body and an in-frame
+            current hand. Uses the existing detector outputs, with no additional inference.
+        require_current_hand: suppress predictions when the current detector output has no
+            hands, independently of the optional full landmark-quality gate.
         """
         self.model = model
         self.predict_fn = predict_fn
@@ -233,6 +284,10 @@ class HolisticLSTMInfer:
         self.frame_size = tuple(int(v) for v in frame_size) if frame_size else None
         self.repeat_reset = int(repeat_reset)
         self.min_hand_frac = float(min_hand_frac)
+        self.strict_confidence = bool(strict_confidence)
+        self.quality_gate = bool(quality_gate)
+        self.require_current_hand = bool(require_current_hand)
+        self.last_quality_reason: Optional[str] = None
 
         self._cv2 = None
         if self.infer_width > 0:
@@ -258,6 +313,18 @@ class HolisticLSTMInfer:
         self.last_probs: Optional[np.ndarray] = None
         self.last_keypoints: Optional[np.ndarray] = None
         self.timer = StageTimer()
+
+    def reset(self) -> None:
+        """Discard recognition and tracker history between streams or after a delivery gap."""
+        self._detector.reset()
+        self._sequence.clear()
+        self._hands.clear()
+        self._predictions.clear()
+        self._last_gloss = None
+        self._idle = 0
+        self.last_probs = None
+        self.last_keypoints = None
+        self.last_quality_reason = None
 
     def close(self) -> None:
         try:
@@ -294,7 +361,7 @@ class HolisticLSTMInfer:
             return True
         return (sum(self._hands) / max(len(self._hands), 1)) >= self.min_hand_frac
 
-    def push_frame(self, rgb_frame: np.ndarray) -> Optional[GlossPrediction]:
+    def push_frame(self, rgb_frame: np.ndarray, *, classify: bool = True) -> Optional[GlossPrediction]:
         """
         Push one RGB frame (H,W,3 uint8). Returns a new stable gloss prediction
         when conditions are met, otherwise None.
@@ -315,19 +382,47 @@ class HolisticLSTMInfer:
         t2 = time.perf_counter()
 
         self.last_keypoints = keypoints
+        if not classify:
+            # Positioning runs the trackers for the overlay, without building a
+            # recognition window or invoking the LSTM.
+            self._sequence.clear()
+            self._hands.clear()
+            self._predictions.clear()
+            self.last_probs = None
+            self.last_quality_reason = None
+            self.timer.add("resize", t1 - t0)
+            self.timer.add("mediapipe", t2 - t1)
+            return None
+        self.last_quality_reason = (
+            landmark_quality_reason(keypoints) if self.quality_gate else None
+        )
+        if self.last_quality_reason is None and self.require_current_hand and not F.hands_present(keypoints):
+            self.last_quality_reason = "No hands detected"
+        if self.last_quality_reason == "Invalid landmarks":
+            self._sequence.clear()
+            self._hands.clear()
+            self._predictions.clear()
+            self.last_probs = None
+            self._note_idle()
+            return None
         self._sequence.append(F.normalize(keypoints, aspect=img.shape[1] / max(img.shape[0], 1)))
         self._sequence = self._sequence[-self.sequence_length :]
-        self._hands.append(F.hands_present(keypoints))
+        self._hands.append(F.hands_present(keypoints) and self.last_quality_reason is None)
         self._hands = self._hands[-self.sequence_length :]
         self.timer.add("resize", t1 - t0)
         self.timer.add("mediapipe", t2 - t1)
+        self.timer.add("features", time.perf_counter() - t2)
 
         if len(self._sequence) < self.sequence_length:
             return None
 
         # Same rule as the training windows: not enough hand frames -> no prediction, and the
         # agreement streak starts over (so a word needs stable_n fresh windows with hands).
-        if not self._hands_ok():
+        if (
+            not self._hands_ok()
+            or self.last_quality_reason is not None
+            or ((self.quality_gate or self.strict_confidence or self.require_current_hand) and not self._hands[-1])
+        ):
             self._predictions = []
             self.last_probs = None
             self._note_idle()
@@ -337,6 +432,11 @@ class HolisticLSTMInfer:
         idx, conf, probs = self._predict(self._sequence)
         self.last_probs = probs
         self.timer.add("lstm", time.perf_counter() - t4)
+        # A confident endpoint must not validate preceding uncertain windows.
+        if getattr(self, "strict_confidence", False) and conf < self.threshold:
+            self._predictions.clear()
+            self._note_idle()
+            return None
         self._predictions.append(idx)
         self._predictions = self._predictions[-max(self.stable_n, 1) :]
 

@@ -41,18 +41,20 @@
       <span id="voiceHint" class="voice-hint"></span>
     </div>
     <div id="debug" class="debug" hidden></div>
+    <div id="phase" class="phase" aria-live="polite" hidden></div>
 
     <section class="video" aria-label="Live camera">
-      <img id="stream" src="/stream.mjpg" alt="Live camera with hand tracking">
+      <img id="stream" alt="Live camera with hand tracking">
     </section>
 
     <section class="sign" aria-live="polite">
-      <div class="label">Detecting</div>
+      <div class="label">Candidate (before acceptance)</div>
       <div class="sign-row">
         <div id="top" class="top-word idle">Ready</div>
         <div id="pct" class="pct"></div>
       </div>
       <div class="bar"><div id="barFill" class="fill"></div></div>
+      <div id="qualityHint" class="label" hidden></div>
     </section>
 
     <section class="said" aria-live="polite">
