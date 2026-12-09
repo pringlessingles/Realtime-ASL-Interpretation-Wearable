@@ -1,0 +1,14 @@
+[Unit]
+Description=ASL recognition and preview
+Requires=docker.service NetworkManager.service ollama.service
+After=docker.service NetworkManager.service ollama.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /opt/asl/asl_runtime.py start
+ExecStop=/usr/bin/python3 -u /opt/asl/asl_runtime.py stop-container
+TimeoutStopSec=30
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

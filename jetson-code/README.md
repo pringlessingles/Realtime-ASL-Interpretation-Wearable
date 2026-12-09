@@ -11,6 +11,10 @@ with `SENTENCE_LLM=1`. Both 36-word model files remain available via `MODEL_PATH
 
 This folder contains the Jetson-side code for the ESP32 glasses project.
 
+For automatic startup at power-on and optional J14 button shutdown, see
+[the demo service instructions](scripts/README.md). The button uses dedicated
+J14 pins 11/12; no 40-pin GPIO configuration or external resistor is needed.
+
 ## Stream protocol (ESP32 → Jetson)
 
 Single TCP connection. Repeated messages:

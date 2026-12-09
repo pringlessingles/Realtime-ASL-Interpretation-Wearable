@@ -1,0 +1,16 @@
+[Unit]
+Description=J14 short press for orderly Jetson shutdown
+After=systemd-udev-trigger.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/asl-power-button.env
+ExecStart=/usr/bin/python3 -u /opt/asl/asl_power_button.py --execute
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target
