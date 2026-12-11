@@ -232,10 +232,10 @@ Tests use doubles for inference logic. PyAV decoder checks require PyAV and an a
 
 ## Laptop testing and benchmark recordings
 
-The full Windows setup and benchmark dependencies are on `new-model-training`. Use a separate clone to keep the deployed checkout available.
+The full Windows setup and benchmark dependencies are included on `main` after consolidation of `new-model-training`. Use a separate clone to keep the deployed checkout available.
 
 ```powershell
-git clone --branch new-model-training https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable.git group-project-team-narm-training
+git clone --branch main https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable.git group-project-team-narm-training
 cd group-project-team-narm-training
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r .\jetson-code\requirements-local.txt
@@ -243,8 +243,8 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe .\jetson-code\live_local.py
 ```
 
-That branch's webcam script defaults to `asl_32word_test3`, while `jetson-deploy` defaults to `asl_36word_old`. Select the same model and companion metadata when comparing PC and Jetson behavior. `--check` loads the model and runs synthetic inference. Omit it to open the webcam and evaluate live recognition.
+The `main` webcam script defaults to `asl_32word_test3`, while `jetson-deploy` defaults to `asl_36word_old`. Select the same model and companion metadata when comparing PC and Jetson behavior. `--check` loads the model and runs synthetic inference. Omit it to open the webcam and evaluate live recognition.
 
 The deployment branch also contains `live_local.py`, with the deployed model default and optional `--words cant eat need pain` trial scoring. Running it requires a Python 3.10/3.11 environment with GUI-capable OpenCV and compatible TensorFlow/MediaPipe dependencies. The container's headless OpenCV is intended for the browser workflow.
 
-For recording and scoring benchmark clips, follow the [benchmark guide](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/ASL_Benchmark.md). The deployment [TCP replay tool](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/tools/pc_replay.py) can stream existing training clips at 15 FPS and requires PyAV, GUI-independent OpenCV, and access to the recording/split files referenced by its `--split` option.
+For recording and scoring benchmark clips, follow the [benchmark guide](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/main/docs/ASL_Benchmark.md). The deployment [TCP replay tool](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/tools/pc_replay.py) can stream existing training clips at 15 FPS and requires PyAV, GUI-independent OpenCV, and access to the recording/split files referenced by its `--split` option.
