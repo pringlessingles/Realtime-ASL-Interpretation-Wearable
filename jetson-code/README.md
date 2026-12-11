@@ -56,18 +56,127 @@ python3 -c "import tensorflow, mediapipe, cv2, av, numpy; print('Runtime imports
 
 [requirements.txt](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/requirements.txt) keeps the package pins. Install MediaPipe separately in this order to avoid its dependency resolver replacing the compatible stack. Complete a first model startup while internet is available so required MediaPipe model assets are cached.
 
-## Local networking and Ollama
+## ASLHotspot setup
 
-The demo uses NetworkManager's saved connection `ASLHotspot`. Its Jetson address is normally `10.42.0.1`; confirm the actual address and configure the ESP32 accordingly. On the **Jetson host**, inspect or start the saved connection.
+Run this section on the **Jetson host, outside Docker**. The Jetson provides the Wi-Fi access point and DHCP service. The ESP32 camera sender and the viewing phone or laptop connect as clients. Provision Python packages and the Ollama model while internet access is available.
+
+Create or reactivate the hotspot from the Jetson's local console or an Ethernet SSH connection. Switching the Wi-Fi adapter into access-point mode can disconnect a session using that adapter's existing Wi-Fi connection. Use Ethernet or a second adapter if the Jetson also needs an upstream internet connection during setup.
+
+### 1. Identify the Wi-Fi adapter and existing profile
 
 ```bash
 nmcli device status
-nmcli connection show ASLHotspot
-sudo nmcli connection up ASLHotspot
-ip -4 addr
+nmcli -f NAME,TYPE,DEVICE connection show
+read -r -p "Jetson Wi-Fi interface (for example wlan0): " ASL_WIFI_IFACE
+nmcli -f WIFI-PROPERTIES.AP device show "$ASL_WIFI_IFACE"
 ```
 
-If provisioning a new hotspot, create a shared IPv4 connection on the Jetson's Wi-Fi interface and set its SSID and password to match the ESP32 configuration. Use 2.4 GHz for the ESP32-C6 connection. The automatic launcher expects the saved connection name `ASLHotspot`.
+Use the actual Wi-Fi interface from `device status`. The AP capability should show `yes`. If it shows `no`, check the adapter and its driver for access-point support. If `nmcli` is missing, install NetworkManager on the Jetson host. NetworkManager's shared mode also needs its DHCP/DNS helper, supplied by `dnsmasq-base` on the documented Ubuntu environment.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y network-manager dnsmasq-base
+```
+
+If a saved connection named `ASLHotspot` already exists, continue with step 2. For a first-time setup, create the profile once.
+
+```bash
+sudo nmcli connection add type wifi ifname "$ASL_WIFI_IFACE" \
+  con-name ASLHotspot ssid ASLHotspot
+```
+
+### 2. Set the demo's network configuration
+
+Apply these settings to the new or existing profile. The fixed address keeps the ESP32 destination and viewer URL consistent. `ipv4.method shared` enables client address assignment. Empty connection permissions make the saved profile available before a desktop user logs in.
+
+```bash
+sudo nmcli connection modify ASLHotspot \
+  connection.interface-name "$ASL_WIFI_IFACE" \
+  connection.permissions "" \
+  connection.autoconnect yes \
+  connection.autoconnect-priority 100 \
+  802-11-wireless.ssid ASLHotspot \
+  802-11-wireless.mode ap \
+  802-11-wireless.band bg \
+  802-11-wireless-security.key-mgmt wpa-psk \
+  802-11-wireless-security.proto rsn \
+  ipv4.method shared \
+  ipv4.addresses 10.42.0.1/24 \
+  ipv6.method disabled
+```
+
+Enter a WPA2 passphrase of 8-63 ASCII characters. The example reads it locally without echoing it in the terminal. Enter the same passphrase in the ESP32's local Wi-Fi configuration and on the viewing device.
+
+```bash
+read -r -s -p "ASLHotspot Wi-Fi password: " ASL_WIFI_PASSWORD
+printf '\n'
+sudo nmcli connection modify ASLHotspot \
+  802-11-wireless-security.psk "$ASL_WIFI_PASSWORD" \
+  802-11-wireless-security.psk-flags 0
+unset ASL_WIFI_PASSWORD
+sudo nmcli connection up ASLHotspot
+```
+
+The firmware's checked-in `YourStrongPassphrase` value is an example. Set your chosen passphrase under **Example Connection Configuration** in `idf.py menuconfig`, then rebuild and flash. Existing local `sdkconfig` values take precedence over `sdkconfig.defaults`.
+
+### 3. Verify the hotspot and connect clients
+
+```bash
+nmcli connection show --active
+ip -4 address show dev "$ASL_WIFI_IFACE"
+nmcli -f 802-11-wireless.ssid,802-11-wireless.band,ipv4.method,ipv4.addresses,connection.autoconnect connection show ASLHotspot
+```
+
+Expected settings are SSID `ASLHotspot`, band `bg` (2.4 GHz), IPv4 method `shared`, and `10.42.0.1/24` on the Jetson's Wi-Fi interface. Clients receive their own addresses on `10.42.0.0/24`.
+
+Configure these firmware values on the development computer, then flash the ESP32.
+
+| Firmware menu setting | Value |
+| --- | --- |
+| Wi-Fi SSID | `ASLHotspot` |
+| Wi-Fi password | The passphrase saved above |
+| Jetson IP | `10.42.0.1` |
+| Jetson TCP port | `5000` |
+| Stream button GPIO | `2` |
+
+Join `ASLHotspot` from the viewing device and keep that connection when it reports no internet access. Start `main.py` or the app service, then open [the local viewer](http://10.42.0.1:8000/). After the ESP32 connects to Wi-Fi, press GPIO2 to start its stream.
+
+On the Jetson host, inspect client neighbors and application listeners.
+
+```bash
+ip neigh show dev "$ASL_WIFI_IFACE"
+ss -ltnp 'sport = :5000 or sport = :8000'
+```
+
+Port 5000 should be listening while `main.py` runs. Port 8000 also listens when `PREVIEW_HTTP=1`. With the documented host-networked container, both listeners are reachable through the Jetson address. If a firewall is enabled, allow inbound TCP 5000 and 8000 on the hotspot interface from `10.42.0.0/24`, along with the DHCP/DNS traffic used by NetworkManager's shared connection.
+
+### 4. Check startup after reboot
+
+First verify manual hotspot and camera operation, then follow **Automatic startup and shutdown** below. The installer checks for the saved profile. The application service explicitly runs `nmcli connection up ASLHotspot` before starting inference, so the profile name must match exactly. A stored system-wide passphrase allows activation without an interactive password prompt.
+
+After reboot, connect the viewer to `ASLHotspot` and inspect these on the Jetson host.
+
+```bash
+nmcli connection show --active
+sudo systemctl status asl-infer.service --no-pager -l
+sudo journalctl -u asl-infer.service -b --no-pager
+```
+
+| Symptom | Check |
+| --- | --- |
+| `ASLHotspot` is missing from the client Wi-Fi list | AP capability, actual interface name, radio state, active profile, and NetworkManager logs |
+| ESP32 cannot join | Exact SSID/password, 2.4 GHz band, and the settings actually flashed from local `sdkconfig` |
+| Client stays at an unassigned address | Shared IPv4 mode, `dnsmasq-base`, DHCP traffic, and NetworkManager logs |
+| Hotspot uses another gateway address | Explicitly set `ipv4.addresses 10.42.0.1/24` and reactivate the profile |
+| Viewer cannot connect | Client remains on ASLHotspot, app listener on port 8000, host networking, firewall, and viewer pairing |
+| Network works manually but not at boot | Profile named exactly `ASLHotspot`, empty `connection.permissions`, stored passphrase, and app service logs |
+| Phone reports no internet | Local-only operation is expected after provisioning; stay on the hotspot to use the viewer |
+
+For NetworkManager errors, run `sudo journalctl -u NetworkManager -b --no-pager`. The application logs and ESP32 serial logs distinguish network connection failures from later inference failures.
+
+Network configuration references are the [NetworkManager connection settings](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/nm-settings-nmcli.html) and [nmcli command reference](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/nmcli.html).
+
+## Local Ollama
 
 On the **Jetson host**, with Ollama installed, prepare the local sentence model.
 
