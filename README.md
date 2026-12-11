@@ -6,7 +6,7 @@ NARM is a wearable prototype that recognizes a supported vocabulary of ASL signs
 
 ## Choose the branch
 
-The device runs **[jetson-deploy](https://github.com/SJSU-CMPE-195/group-project-team-narm/tree/jetson-deploy)**. Use that branch for the matching firmware, model, runtime, and startup services. This README describes that deployed workflow.
+The device runs **[jetson-deploy](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/jetson-deploy)**. Use that branch for the matching firmware, model, runtime, and startup services. This README describes that deployed workflow.
 
 | Branch | Contents |
 | --- | --- |
@@ -18,7 +18,7 @@ The device runs **[jetson-deploy](https://github.com/SJSU-CMPE-195/group-project
 For a fresh deployment checkout, run the following on the Jetson host and the firmware development computer.
 
 ```bash
-git clone --branch jetson-deploy https://github.com/SJSU-CMPE-195/group-project-team-narm.git
+git clone --branch jetson-deploy https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable.git group-project-team-narm
 cd group-project-team-narm
 ```
 
@@ -93,7 +93,7 @@ idf.py -p PORT flash monitor
 
 Replace `PORT` with the board's serial port. Under **Example Connection Configuration**, set Wi-Fi credentials. Under **Camera Streaming Configuration**, select **Send H.264 over TCP to Jetson**, GPIO **2**, the Jetson address and port **5000**, capture dimensions **1920 x 1080**, and **15 FPS**. Keep automatic streaming disabled for the two-press demo workflow. Existing `sdkconfig` values override checked-in defaults.
 
-The [firmware guide](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/jetson-deploy/esp32-p4/README.md) contains the camera and build details. Use `jetson-deploy` for both sides of the current device.
+The [firmware guide](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/esp32-p4/README.md) contains the camera and build details. Use `jetson-deploy` for both sides of the current device.
 
 ### 4. Use the device
 
@@ -105,19 +105,19 @@ The [firmware guide](https://github.com/SJSU-CMPE-195/group-project-team-narm/bl
 6. Press GPIO2 again to stop the stream and send the collected words to Ollama. The generated sentence appears in the viewer. Enable the viewer's speech control to hear output through that device.
 7. Press again to begin another session.
 
-The GPIO2 stream button and optional Jetson J14 shutdown button have separate roles. The [boot and shutdown guide](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/jetson-deploy/jetson-code/scripts/README.md) covers service installation, button testing, and orderly poweroff.
+The GPIO2 stream button and optional Jetson J14 shutdown button have separate roles. The [boot and shutdown guide](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/scripts/README.md) covers service installation, button testing, and orderly poweroff.
 
 ## Recognition scope and evaluation
 
 The prototype recognizes a fixed vocabulary and generates English from the accepted labels. Facial grammar and wider conversational context are outside the current feature representation. Sentence fluency alone does not establish that a complete ASL message was translated accurately.
 
-Supported labels, including `_idle`, are listed in the [deployed model metadata](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/jetson-deploy/jetson-code/models/asl_36word_old/model_meta.json). Detection quality depends on framing, lighting, motion blur, and the frame rate actually reaching inference. The 15 FPS setting is a target; use device logs when reporting performance.
+Supported labels, including `_idle`, are listed in the [deployed model metadata](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/models/asl_36word_old/model_meta.json). Detection quality depends on framing, lighting, motion blur, and the frame rate actually reaching inference. The 15 FPS setting is a target; use device logs when reporting performance.
 
 Training and evaluation live on `new-model-training`.
 
-- [Recording and model-comparison workflow](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/new-model-training/docs/ASL_Benchmark.md).
-- [Model-comparison results](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/new-model-training/docs/ASL_Model_Comparison_Results.txt).
-- [Recorded TCP load results](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/new-model-training/docs/tcp_ingest_load_results.json) and [reproduction script](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/new-model-training/docs/tcp_ingest_load.py).
+- [Recording and model-comparison workflow](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/ASL_Benchmark.md).
+- [Model-comparison results](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/ASL_Model_Comparison_Results.txt).
+- [Recorded TCP load results](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/tcp_ingest_load_results.json) and [reproduction script](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/tcp_ingest_load.py).
 
 These experiments have their own datasets and conditions. Measure live accepted-sign accuracy, false accepts during rest, latency, and sustained inference FPS separately.
 
@@ -148,10 +148,10 @@ See the [Jetson guide](jetson-code/README.md) for exact commands and runtime set
 
 | Location | Purpose |
 | --- | --- |
-| [`jetson-deploy/jetson-code`](https://github.com/SJSU-CMPE-195/group-project-team-narm/tree/jetson-deploy/jetson-code) | Inference, preview, sentence generation, and host services |
-| [`jetson-deploy/esp32-p4`](https://github.com/SJSU-CMPE-195/group-project-team-narm/tree/jetson-deploy/esp32-p4) | Current camera sender and matching stream-button firmware |
-| [`new-model-training/training`](https://github.com/SJSU-CMPE-195/group-project-team-narm/tree/new-model-training/training) | Collection notebooks, recordings, and training workflow |
-| [`main/glassesparts`](https://github.com/SJSU-CMPE-195/group-project-team-narm/tree/main/glassesparts) | Glasses and enclosure CAD/STL files |
+| [`jetson-deploy/jetson-code`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/jetson-deploy/jetson-code) | Inference, preview, sentence generation, and host services |
+| [`jetson-deploy/esp32-p4`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/jetson-deploy/esp32-p4) | Current camera sender and matching stream-button firmware |
+| [`new-model-training/training`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/new-model-training/training) | Collection notebooks, recordings, and training workflow |
+| [`main/glassesparts`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/main/glassesparts) | Glasses and enclosure CAD/STL files |
 
 [Prototype demonstration](https://drive.google.com/file/d/1A4Y7zdy7tJOgDVsvDLxaS4mWCQmrubZf/view?usp=sharing). This linked artifact records an earlier prototype stage.
 

@@ -54,7 +54,7 @@ export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
 python3 -c "import tensorflow, mediapipe, cv2, av, numpy; print('Runtime imports passed')"
 ```
 
-[requirements.txt](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/jetson-deploy/jetson-code/requirements.txt) keeps the package pins. Install MediaPipe separately in this order to avoid its dependency resolver replacing the compatible stack. Complete a first model startup while internet is available so required MediaPipe model assets are cached.
+[requirements.txt](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/requirements.txt) keeps the package pins. Install MediaPipe separately in this order to avoid its dependency resolver replacing the compatible stack. Complete a first model startup while internet is available so required MediaPipe model assets are cached.
 
 ## Local networking and Ollama
 
@@ -132,7 +132,7 @@ sudo journalctl -u asl-infer.service -f
 
 The installer enables application startup at boot and leaves the existing app session alone during installation. At startup, the service activates `ASLHotspot`, starts `asl_infer`, waits for Ollama's HTTP API, and runs `main.py` with the settings above. `Restart=no` means an app exit requires a manual start or reboot. Ctrl+C exits the log viewer while the service keeps running.
 
-The optional J14 power-button listener is installed disabled. Follow the [service and J14 guide](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/jetson-deploy/jetson-code/scripts/README.md) for board-specific wiring, a dry-run button test, and enabling real shutdown. It is separate from the ESP32 stream button.
+The optional J14 power-button listener is installed disabled. Follow the [service and J14 guide](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/scripts/README.md) for board-specific wiring, a dry-run button test, and enabling real shutdown. It is separate from the ESP32 stream button.
 
 The host-side shutdown helper previews its command sequence by default.
 
@@ -235,7 +235,7 @@ Tests use doubles for inference logic. PyAV decoder checks require PyAV and an a
 The full Windows setup and benchmark dependencies are on `new-model-training`. Use a separate clone to keep the deployed checkout available.
 
 ```powershell
-git clone --branch new-model-training https://github.com/SJSU-CMPE-195/group-project-team-narm.git group-project-team-narm-training
+git clone --branch new-model-training https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable.git group-project-team-narm-training
 cd group-project-team-narm-training
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r .\jetson-code\requirements-local.txt
@@ -247,4 +247,4 @@ That branch's webcam script defaults to `asl_32word_test3`, while `jetson-deploy
 
 The deployment branch also contains `live_local.py`, with the deployed model default and optional `--words cant eat need pain` trial scoring. Running it requires a Python 3.10/3.11 environment with GUI-capable OpenCV and compatible TensorFlow/MediaPipe dependencies. The container's headless OpenCV is intended for the browser workflow.
 
-For recording and scoring benchmark clips, follow the [benchmark guide](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/new-model-training/docs/ASL_Benchmark.md). The deployment [TCP replay tool](https://github.com/SJSU-CMPE-195/group-project-team-narm/blob/jetson-deploy/jetson-code/tools/pc_replay.py) can stream existing training clips at 15 FPS and requires PyAV, GUI-independent OpenCV, and access to the recording/split files referenced by its `--split` option.
+For recording and scoring benchmark clips, follow the [benchmark guide](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/ASL_Benchmark.md). The deployment [TCP replay tool](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/tools/pc_replay.py) can stream existing training clips at 15 FPS and requires PyAV, GUI-independent OpenCV, and access to the recording/split files referenced by its `--split` option.
