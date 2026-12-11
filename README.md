@@ -89,15 +89,30 @@ Follow the [Jetson setup guide](jetson-code/README.md) to prepare the `asl_infer
 
 The default deployed model is `asl_36word_old`, with **36 signs plus an idle class**. The `asl_36word_new` checkpoint is also included, with a different MediaPipe Hands configuration. Each model has companion metadata that supplies its vocabulary, input format, detector settings, and acceptance settings.
 
-### 2. Configure the local network
+### 2. Set up ASLHotspot
 
-The demo uses a saved NetworkManager connection named `ASLHotspot`, with the Jetson at `10.42.0.1`. Configure the ESP32 with matching Wi-Fi credentials and the actual Jetson address. The receiver uses TCP **5000** and the web viewer uses HTTP **8000**.
+The Jetson hosts the local Wi-Fi network. The ESP32 and viewing phone or laptop both join **ASLHotspot**. NetworkManager gives clients an address, while the Jetson keeps **10.42.0.1**. Complete the [first-time ASLHotspot setup](jetson-code/README.md#aslhotspot-setup) on the Jetson host before installing the boot services. It includes adapter checks, profile creation, password entry, and a fixed address.
 
-For an existing hotspot connection, run this on the Jetson host.
+| Setting | Value to match |
+| --- | --- |
+| Saved NetworkManager profile and Wi-Fi SSID | `ASLHotspot` |
+| Wi-Fi band | 2.4 GHz |
+| Jetson hotspot IPv4 address | `10.42.0.1/24` |
+| ESP32 receiver destination | `10.42.0.1:5000` |
+| Browser viewer | `http://10.42.0.1:8000/` |
+| Wi-Fi password | The same locally chosen password on the hotspot, ESP32, and viewer |
+
+For an existing configured hotspot, run these on the Jetson host, replacing `wlan0` with the adapter's actual interface name.
 
 ```bash
 sudo nmcli connection up ASLHotspot
+nmcli connection show --active
+ip -4 address show dev wlan0
 ```
+
+Check that the Wi-Fi interface has `10.42.0.1/24`. Join **ASLHotspot** from the viewing device and stay connected if it reports that the network has no internet. The local viewer and recognition work without an upstream internet connection after provisioning.
+
+The automatic launcher activates the saved profile named `ASLHotspot` at boot. Its installer expects the profile to exist already. Keep the profile name and SSID aligned with these instructions, and configure the same password in the ESP32's local `menuconfig`. The Jetson hotspot setup runs on the host, outside Docker.
 
 ### 3. Build and flash the ESP32-P4
 
