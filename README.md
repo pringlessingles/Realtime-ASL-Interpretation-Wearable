@@ -70,14 +70,15 @@ The encoder sends each H.264 access unit with a four-byte big-endian length pref
 
 The ESP32 targets **1920 x 1080 at 15 FPS** with a **4 Mbps** H.264 target bitrate. MediaPipe uses a centered **640 x 360** image. The model receives a rolling window of **30 frames with 258 features per frame**. Runtime statistics report actual delivery and inference rates.
 
-## Hardware and software
+## Hardware and Software
 
-- Waveshare ESP32-P4-WIFI6 with its ESP32-C6 Wi-Fi coprocessor.
-- OV5647 MIPI-CSI camera and a normally open stream button connected between GPIO2 and GND.
-- Jetson Orin Nano Super with JetPack 6, a compatible Docker environment, and local Ollama.
+- [Waveshare ESP32-P4-WIFI6 with its ESP32-C6 Wi-Fi coprocessor.](https://www.waveshare.com/esp32-p4-wifi6.htm?srsltid=AY6E9601flkAjXJLVgTWVIqIgifZlXTMJjqW-RMp_uVgL3vdpIYq1dgW)
+- [OV5647 MIPI-CSI camera](https://a.co/d/0724GwOR) and a [normally open stream button](https://www.newegg.com/p/1W7-00WA-05N18?item=9SIC8C4M4F3152&utm_source=google&utm_medium=organic+shopping&utm_campaign=knc-googleadwords-_-built-in%20ovens-_-traditions%20(generic)-_-9SIC8C4M4F3152&source=region&negg_topt=0&srsltid=AYCX9vIi0wIJTlYj_l3r4kpo7TeV4_XfV1Gxw6rW9HcvGGC9y_vMvT2NVmY) connected between GPIO2 and GND.
+- [Jetson Orin Nano Super](https://a.co/d/0hWyyVxG) with JetPack 6, a compatible Docker environment, and local Ollama.
 - ESP-IDF 5.4 or newer for firmware development.
 - Python 3.10 in the documented Jetson container, TensorFlow 2.15.1, MediaPipe 0.10.18, NumPy 1.26.4, OpenCV, and PyAV.
 - A phone or laptop browser on the same local network for the viewer and optional speech.
+- Jetson [power bank](https://www.amazon.com/dp/B0DB86W481?lv=shuf&channelId=500&plpRedirect=mhFallback) and [USB Type-C Female to DC Male adapter](https://a.co/d/03LnfVXr)
 
 Initial tool installation, model downloads, and dependency provisioning require internet access. After provisioning, sign recognition and Ollama generation use the local network. Browser speech uses voices provided by the client device; offline availability depends on the installed voice.
 
