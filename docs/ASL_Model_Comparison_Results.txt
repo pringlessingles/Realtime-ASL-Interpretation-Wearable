@@ -1,0 +1,46 @@
+ASL MODEL COMPARISON RESULTS
+
+Test footage                         NARM asl_32word_test3    Kaggle ASL
+Team recordings (36 clips)           100.0% (36/36)           38.9% (14/36)
+ASL Citizen test split (72 clips)     26.4% (19/72)            95.8% (69/72)
+
+ACCURACY BY SIGN
+
+Each entry shows accuracy and the number of correct clips out of the
+total for that sign.
+
+Sign        Team NARM     Team Kaggle   ASL Citizen NARM   ASL Citizen Kaggle
+Arm         100% (4/4)    25% (1/4)     50% (4/8)          100% (8/8)
+Head        100% (4/4)    0% (0/4)      0% (0/8)           100% (8/8)
+Hot         100% (4/4)    25% (1/4)     0% (0/8)           100% (8/8)
+No          100% (4/4)    100% (4/4)    0% (0/8)           100% (8/8)
+Sick        100% (4/4)    0% (0/4)      37.5% (3/8)        62.5% (5/8)
+Thank you   100% (4/4)    100% (4/4)    12.5% (1/8)        100% (8/8)
+Wait        100% (4/4)    100% (4/4)    0% (0/8)           100% (8/8)
+Water       100% (4/4)    0% (0/4)      100% (8/8)         100% (8/8)
+Yes         100% (4/4)    0% (0/4)      37.5% (3/8)        100% (8/8)
+
+HOW THE MODELS WERE SCORED
+
+Both models ran locally on the same video files within each test. Each
+model made one prediction per clip from the nine shared signs in the
+table. Accuracy is the number of correct predictions divided by the total
+number of clips.
+
+The team test used takes 004, 011, 018, and 025 for each sign from three
+team signers in total. These takes were held out for asl_32word_test3,
+and the same signers also provided training recordings.
+
+The external test used eight clips per sign from the official ASL Citizen
+v1.0 test split. The sample covered 11 outside signers in total. The test
+matched the dataset's ARM1 label to arm.
+https://www.microsoft.com/en-us/research/project/asl-citizen/dataset-description/
+
+The external model was a public copy of the winning checkpoint from
+Google's isolated ASL recognition competition on Kaggle.
+https://huggingface.co/sign/kaggle-asl-signs-1st-place
+
+WHAT CHANGED BETWEEN THE TESTS
+
+NARM scored higher on the team recordings. On the outside recordings,
+the Kaggle checkpoint led by 69.4 percentage points.

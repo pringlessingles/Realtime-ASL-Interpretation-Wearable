@@ -6,13 +6,13 @@ NARM is a wearable prototype that recognizes a supported vocabulary of ASL signs
 
 ## Choose the branch
 
-The device runs **[jetson-deploy](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/jetson-deploy)**. Use that branch for the matching firmware, model, runtime, and startup services. This README describes that deployed workflow.
+The complete project source, training workflow, recordings, models, and evaluation results are maintained on **`main`**. The device runs **[jetson-deploy](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/jetson-deploy)**. Use that branch for the matching firmware, model, runtime, and startup services. This README describes that deployed workflow.
 
 | Branch | Contents |
 | --- | --- |
-| `main` | Project overview, earlier implementation, hardware designs, and documentation |
+| `main` | Complete project source, training/evaluation tools, recordings, exported models, hardware designs, and documentation |
 | `jetson-deploy` | Current ESP32-P4 and Jetson runtime, deployed models, web viewer, and boot/shutdown services |
-| `new-model-training` | Training recordings, notebooks, laptop model testing, benchmarks, and evaluation results |
+| `new-model-training` | Development history for the training and evaluation work now merged into `main` |
 | `demo-vids` | Earlier prototype demonstrations and supporting files |
 
 For a fresh deployment checkout, run the following on the Jetson host and the firmware development computer.
@@ -29,6 +29,26 @@ git fetch origin
 git switch jetson-deploy
 git pull --ff-only origin jetson-deploy
 ```
+
+## Full project checkout and laptop test
+
+Clone the default branch for the complete project, including the training recordings and evaluation tools. Install Git LFS before retrieving the MP4 assets.
+
+```bash
+git clone https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable.git group-project-team-narm
+git -C group-project-team-narm lfs pull
+```
+
+The `main` webcam test uses `asl_32word_test3` by default. From the repository root in PowerShell, with Python 3.11 installed, run the following.
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r .\jetson-code\requirements-local.txt
+.\.venv\Scripts\python.exe .\jetson-code\live_local.py --check
+.\.venv\Scripts\python.exe .\jetson-code\live_local.py
+```
+
+`--check` verifies model loading with synthetic inference. The final command opens the webcam. The Nano's `jetson-deploy` runtime uses its own deployment defaults, startup services, and matching firmware. Select that branch for the device setup below.
 
 ## System architecture
 
@@ -113,11 +133,11 @@ The prototype recognizes a fixed vocabulary and generates English from the accep
 
 Supported labels, including `_idle`, are listed in the [deployed model metadata](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/jetson-deploy/jetson-code/models/asl_36word_old/model_meta.json). Detection quality depends on framing, lighting, motion blur, and the frame rate actually reaching inference. The 15 FPS setting is a target; use device logs when reporting performance.
 
-Training and evaluation live on `new-model-training`.
+Training and evaluation are included on `main`, along with the history merged from `new-model-training`. Use the development and benchmark tools from the same branch as their dependencies and model metadata.
 
-- [Recording and model-comparison workflow](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/ASL_Benchmark.md).
-- [Model-comparison results](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/ASL_Model_Comparison_Results.txt).
-- [Recorded TCP load results](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/tcp_ingest_load_results.json) and [reproduction script](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/new-model-training/docs/tcp_ingest_load.py).
+- [Recording and model-comparison workflow](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/main/docs/ASL_Benchmark.md).
+- [Model-comparison results](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/main/docs/ASL_Model_Comparison_Results.txt).
+- [Recorded TCP load results](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/main/docs/tcp_ingest_load_results.json) and [reproduction script](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/blob/main/docs/tcp_ingest_load.py).
 
 These experiments have their own datasets and conditions. Measure live accepted-sign accuracy, false accepts during rest, latency, and sustained inference FPS separately.
 
@@ -150,7 +170,7 @@ See the [Jetson guide](jetson-code/README.md) for exact commands and runtime set
 | --- | --- |
 | [`jetson-deploy/jetson-code`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/jetson-deploy/jetson-code) | Inference, preview, sentence generation, and host services |
 | [`jetson-deploy/esp32-p4`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/jetson-deploy/esp32-p4) | Current camera sender and matching stream-button firmware |
-| [`new-model-training/training`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/new-model-training/training) | Collection notebooks, recordings, and training workflow |
+| [`main/training`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/main/training) | Collection notebooks, recordings, and training workflow |
 | [`main/glassesparts`](https://github.com/pringlessingles/Realtime-ASL-Interpretation-Wearable/tree/main/glassesparts) | Glasses and enclosure CAD/STL files |
 
 [Prototype demonstration](https://drive.google.com/file/d/1A4Y7zdy7tJOgDVsvDLxaS4mWCQmrubZf/view?usp=sharing). This linked artifact records an earlier prototype stage.

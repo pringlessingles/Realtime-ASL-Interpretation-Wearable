@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1114">
+  <title>ASL Glasses</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <main class="app">
+    <header class="top">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="9" cy="17" r="6" fill="none" stroke="currentColor" stroke-width="2.4"/>
+          <circle cx="23" cy="17" r="6" fill="none" stroke="currentColor" stroke-width="2.4"/>
+          <path d="M15 17h2M3 15l-1-4M29 15l1-4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+        <span class="name">ASL Glasses</span>
+      </div>
+      <div class="meta">
+        <span id="paired" class="tag" hidden>Paired</span>
+        <span id="fps" class="fps">-- fps</span>
+        <span id="pill" class="pill wait"><i></i><span id="pillText">Waiting</span></span>
+        <button id="voice" class="voice" type="button" aria-pressed="false" aria-label="Voice off" title="Voice off">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path class="cone" d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z" fill="currentColor"/>
+            <g class="waves" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M15.5 9.2a4 4 0 0 1 0 5.6"/>
+              <path d="M18.2 6.6a8 8 0 0 1 0 10.8"/>
+            </g>
+            <path class="mute" d="M15.5 9.5l5 5M20.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="voiceBar" class="voice-bar" hidden>
+      <label for="rate">Speed</label>
+      <input id="rate" type="range" min="0.7" max="1.3" step="0.1" value="1">
+      <span id="voiceHint" class="voice-hint"></span>
+    </div>
+    <div id="debug" class="debug" hidden></div>
+
+    <section class="video" aria-label="Live camera">
+      <img id="stream" src="/stream.mjpg" alt="Live camera with hand tracking">
+    </section>
+
+    <section class="sign" aria-live="polite">
+      <div class="label">Detecting</div>
+      <div class="sign-row">
+        <div id="top" class="top-word idle">Ready</div>
+        <div id="pct" class="pct"></div>
+      </div>
+      <div class="bar"><div id="barFill" class="fill"></div></div>
+    </section>
+
+    <section class="said" aria-live="polite">
+      <div class="said-head">
+        <div class="label">Said</div>
+        <button id="clear" class="clear" type="button">Clear</button>
+      </div>
+      <div id="chips" class="chips"></div>
+      <p id="english" class="english"></p>
+      <p id="empty" class="empty">Start signing. Accepted words show up here.</p>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -15,10 +15,13 @@ import asl_features as F
 # Keypoints come from asl_features.py (MediaPipe Pose + Hands, no face mesh): 258 values per frame.
 # That file is shared, unchanged, with the training notebook so training and live inference match.
 FEATURE_DIM = F.FEATURE_DIM
+# Classes whose name starts with this are "no sign" classes (the training notebook's `_idle`).
+IDLE_PREFIX = "_"
 
 
 def extract_keypoints(pose_result, hands_result) -> np.ndarray:
-    """258-value feature vector from MediaPipe Pose and Hands results (see asl_features.py)."""
+    """Raw 258-value keypoints from MediaPipe Pose and Hands results (see asl_features.py);
+    push_frame normalises them before the LSTM."""
     return F.extract_keypoints(pose_result, hands_result)
 
 
@@ -196,6 +199,7 @@ class HolisticLSTMInfer:
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
         model_complexity: int = 0,
+        hands_complexity: Optional[int] = None,
         infer_width: int = 0,
         repeat_reset: int = 0,
         min_hand_frac: float = 0.0,
@@ -204,8 +208,10 @@ class HolisticLSTMInfer:
         predict_fn: Optional[Callable[[np.ndarray], object]] = None,
     ) -> None:
         """
-        model_complexity: MediaPipe Pose/Hands complexity. The training notebook uses 0, so keep
-            0 unless the model was retrained with another value.
+        model_complexity: MediaPipe Pose complexity (and Hands too unless hands_complexity is given).
+        hands_complexity: MediaPipe Hands complexity (0 or 1); None = same as model_complexity.
+            Use exactly the MediaPipe settings the model was trained with (model_meta.json
+            "mediapipe"); a model trained on one setting reads differently on another.
         infer_width: shrink frames to this width before MediaPipe (0 = keep full size). Only used
             when frame_size is not given.
         repeat_reset: after this many non-confident inferences, forget the last gloss so
@@ -238,6 +244,7 @@ class HolisticLSTMInfer:
             model_complexity=int(model_complexity),
             min_detection_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence,
+            hands_complexity=None if hands_complexity is None else int(hands_complexity),
         )
         if parallel:
             self._detector = ParallelDetector(self._detector)
@@ -308,7 +315,7 @@ class HolisticLSTMInfer:
         t2 = time.perf_counter()
 
         self.last_keypoints = keypoints
-        self._sequence.append(keypoints)
+        self._sequence.append(F.normalize(keypoints, aspect=img.shape[1] / max(img.shape[0], 1)))
         self._sequence = self._sequence[-self.sequence_length :]
         self._hands.append(F.hands_present(keypoints))
         self._hands = self._hands[-self.sequence_length :]
@@ -347,6 +354,11 @@ class HolisticLSTMInfer:
             return None
 
         gloss = self.actions[idx]
+        if gloss.startswith(IDLE_PREFIX):
+            # The "no sign" class (resting or in-between hands): no word, and the same word may follow.
+            self._last_gloss = None
+            self._idle = 0
+            return None
         if self._last_gloss == gloss:
             # Still holding the same sign; not a gap.
             self._idle = 0

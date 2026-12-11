@@ -41,7 +41,8 @@ def _slug(text):
     return re.sub(r"[^a-z0-9]+", "_", str(text).strip().lower()).strip("_")
 
 
-WORD_ID = _slug(WORD)
+# The model's idle class uses a leading underscore in its label and folder.
+WORD_ID = "_idle" if WORD == "_idle" else _slug(WORD)
 PERSON_ID = _slug(PERSON)
 if not WORD_ID:
     raise ValueError("WORD is empty - do not edit it; it is the label/folder name.")

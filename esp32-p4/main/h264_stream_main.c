@@ -898,12 +898,6 @@ void app_main(void) {
            CONFIG_EXAMPLE_FRAME_FPS, CONFIG_EXAMPLE_JETSON_IP,
            CONFIG_EXAMPLE_JETSON_PORT, CONFIG_EXAMPLE_STREAM_BUTTON_GPIO);
 
-#if CONFIG_EXAMPLE_AUTOSTART_STREAM
-  s_streaming = true;
-  xTaskNotifyGive(stream_handle);
-  ESP_LOGI(TAG, "auto-starting camera stream");
-#else
   ESP_LOGI(TAG, "press GPIO %d button to start streaming",
            CONFIG_EXAMPLE_STREAM_BUTTON_GPIO);
-#endif
 }

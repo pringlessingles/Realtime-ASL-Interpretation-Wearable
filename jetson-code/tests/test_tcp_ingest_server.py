@@ -53,6 +53,44 @@ class TCPIngestServerTests(unittest.TestCase):
         self.assertTrue(all(started <= frame.received_ts <= time.monotonic() for frame in frames))
         self.assertIs(H264Frame, PayloadFrame)
 
+    def test_connect_and_disconnect_callbacks_follow_each_stream(self):
+        """The stream button opens and closes the connection; main.py uses that to send the words."""
+        first_sender, first_receiver = socket.socketpair()
+        second_sender, second_receiver = socket.socketpair()
+        for connection in (first_sender, first_receiver, second_sender, second_receiver):
+            self.addCleanup(connection.close)
+
+        first_sender.sendall(struct.pack(">I", 5) + b"first")
+        first_sender.shutdown(socket.SHUT_WR)
+        second_sender.sendall(struct.pack(">I", 6) + b"second")
+        second_sender.shutdown(socket.SHUT_WR)
+
+        events = []
+        server = TCPIngestServer(
+            on_frame=lambda frame: events.append(("frame", frame.stream_id)),
+            on_connect=lambda stream_id: events.append(("connect", stream_id)),
+            on_disconnect=lambda stream_id: (
+                events.append(("disconnect", stream_id)),
+                server.stop() if stream_id == 2 else None,
+            ),
+        )
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        listener.accept.side_effect = [
+            (first_receiver, ("esp32", 10001)),
+            (second_receiver, ("esp32", 10002)),
+        ]
+        with patch("tcp_ingest_server.socket.socket", return_value=listener):
+            server.serve_forever()
+
+        self.assertEqual(
+            events,
+            [
+                ("connect", 1), ("frame", 1), ("disconnect", 1),
+                ("connect", 2), ("frame", 2), ("disconnect", 2),
+            ],
+        )
+
     def test_incomplete_frame_is_discarded_before_reconnection(self):
         first_sender, first_receiver = socket.socketpair()
         second_sender, second_receiver = socket.socketpair()
