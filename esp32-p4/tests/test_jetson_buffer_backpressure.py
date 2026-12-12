@@ -17,6 +17,7 @@ from test_jetson_stream_control import firmware_function
 HARNESS = r"""
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef int esp_err_t;

@@ -42,6 +42,12 @@ jobs:
           esp_idf_version: v5.4.4
           target: esp32p4
           path: esp32-p4
+          # Older managers retain Kconfig requirements from rejected ESP-Hosted
+          # versions. See the solver fix in the 2.4.11 release notes:
+          # https://github.com/espressif/idf-component-manager/releases/tag/v2.4.11
+          command: >-
+            python -m pip install --upgrade "idf-component-manager==2.5.2" &&
+            idf.py build
 
   sanity:
     needs: lint
