@@ -463,6 +463,7 @@ def main() -> None:
     # Finish graph compilation before accepting camera traffic.
     fast_predict(np.zeros((1, settings["sequence_length"], FEATURE_DIM), dtype=np.float32)).numpy()
 
+    landmark_backend = env_str("LANDMARK_BACKEND", "legacy")
     infer = HolisticLSTMInfer(
         model=model,
         actions=settings["actions"],
@@ -478,13 +479,14 @@ def main() -> None:
         min_hand_frac=settings["min_hand_frac"],
         frame_size=settings["frame_size"],
         parallel=env_bool("PARALLEL_MEDIAPIPE", True),
+        landmark_backend=landmark_backend,
         predict_fn=fast_predict,
         strict_confidence=settings["strict_confidence"],
         quality_gate=env_bool("QUALITY_GATE", False),
         require_current_hand=env_bool("REQUIRE_CURRENT_HAND", True),
     )
     print(
-        f"[main] model={model_path} settings from "
+        f"[main] landmark_backend={landmark_backend} model={model_path} settings from "
         f"{meta.get('_path', 'defaults (no model_meta.json next to the model)')}"
     )
     print(

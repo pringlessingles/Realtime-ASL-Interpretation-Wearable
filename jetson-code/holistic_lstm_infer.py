@@ -247,6 +247,7 @@ class HolisticLSTMInfer:
         min_hand_frac: float = 0.0,
         frame_size: Optional[Tuple[int, int]] = None,
         parallel: bool = True,
+        landmark_backend: str = "legacy",
         predict_fn: Optional[Callable[[np.ndarray], object]] = None,
         strict_confidence: bool = False,
         quality_gate: bool = False,
@@ -295,14 +296,22 @@ class HolisticLSTMInfer:
 
             self._cv2 = cv2
 
-        self._detector = F.Detector(
-            model_complexity=int(model_complexity),
-            min_detection_confidence=min_detection_confidence,
-            min_tracking_confidence=min_tracking_confidence,
-            hands_complexity=None if hands_complexity is None else int(hands_complexity),
-        )
-        if parallel:
-            self._detector = ParallelDetector(self._detector)
+        if landmark_backend == "legacy":
+            self._detector = F.Detector(
+                model_complexity=int(model_complexity),
+                min_detection_confidence=min_detection_confidence,
+                min_tracking_confidence=min_tracking_confidence,
+                hands_complexity=None if hands_complexity is None else int(hands_complexity),
+            )
+            if parallel:
+                self._detector = ParallelDetector(self._detector)
+        elif landmark_backend in ("tasks-cpu", "tasks-gpu"):
+            from tasks_detector import TasksDetector
+
+            self._detector = TasksDetector(landmark_backend, int(model_complexity),
+                                           min_detection_confidence, min_tracking_confidence)
+        else:
+            raise ValueError(f"Unknown LANDMARK_BACKEND={landmark_backend!r}. Use legacy, tasks-cpu or tasks-gpu.")
 
         self._sequence: List[np.ndarray] = []
         self._hands: List[bool] = []

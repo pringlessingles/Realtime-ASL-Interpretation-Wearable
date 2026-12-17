@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 
 LOG = logging.getLogger("asl-runtime")
-CONTAINER = "asl_infer"
+CONTAINER = os.getenv("ASL_CONTAINER", "asl_infer")
 APP_ENV = {
     "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "python",
     "MODEL_PATH": "/workspace/group-project-team-narm/jetson-code/models/asl_36word_old/asl_36word_old.h5",
@@ -65,8 +65,12 @@ def start_app():
     command = ["docker", "exec", "--workdir", "/workspace/group-project-team-narm/jetson-code"]
     for key, value in APP_ENV.items():
         command.extend(["--env", key + "=" + value])
-    command.extend([CONTAINER, "python3", "-u", "main.py"])
-    LOG.info("Starting ASL with the old model and the existing camera processing")
+    backend = os.getenv("LANDMARK_BACKEND", "legacy")
+    if backend not in ("legacy", "tasks-cpu", "tasks-gpu"):
+        raise ValueError("Unknown LANDMARK_BACKEND: " + backend)
+    python = "python3" if backend == "legacy" else "/opt/asl-mp-tasks/bin/python"
+    command.extend(["--env", "LANDMARK_BACKEND=" + backend, CONTAINER, python, "-u", "main.py"])
+    LOG.info("Starting ASL with landmark backend %s", backend)
     os.execvp(command[0], command)
 
 

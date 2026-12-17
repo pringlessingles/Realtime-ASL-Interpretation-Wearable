@@ -1,10 +1,13 @@
 # Jetson/container lockfile (validated with Jetson AI Lab index: jp6/cu126, Python 3.10, aarch64).
 #
-# Install order (do not skip — see README.md "Exact install order"):
-#   1) python3 -m pip install "matplotlib>=3.8" --only-binary=:all:
+# Existing classifier and legacy CPU runtime. For the optional GPU landmark
+# runtime, first prepare this base, then run: bash scripts/install_gpu_landmarks.sh
+# The installer uses requirements-gpu.txt in a separate Python environment.
+#
+# Base install order (see README.md "First-time container setup"):
+#   1) python3 -m pip install "matplotlib==3.10.8" --only-binary=:all:
 #   2) python3 -m pip install -r requirements.txt
 #   3) python3 -m pip install "mediapipe==0.10.18" --no-deps
-#   4) python3 -m pip install attrs sentencepiece sounddevice
 #
 # Why step 3: plain `pip install mediapipe` can trigger an old matplotlib source build that fails on Python 3.10.
 

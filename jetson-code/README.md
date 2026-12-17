@@ -24,6 +24,10 @@ The TCP protocol is a four-byte unsigned big-endian payload length followed by o
 | Default checkpoint | `models/asl_36word_old/asl_36word_old.h5` |
 | Sentence model | Ollama `llama3.2:3b` at `http://127.0.0.1:11434` |
 
+To try GPU Pose and Hands on the current JetPack installation, follow the
+[GPU landmark setup and comparison guide](GPU_SETUP.md). It covers the optional
+dependencies, an on-device GPU check, live testing, boot selection and rollback.
+
 ## First-time container setup
 
 Run these commands on the **Jetson host**. The project has used the following team-local image tag. Obtain the prepared image from the team or supply a compatible image available on your Jetson; the repository does not contain its Dockerfile or a public image registry location.

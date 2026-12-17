@@ -60,6 +60,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(command[-4:], ["asl_infer", "python3", "-u", "main.py"])
 
     @patch.object(runtime.os, "execvp")
+    @patch.dict(runtime.os.environ, {"LANDMARK_BACKEND": "tasks-gpu"})
+    @patch.object(runtime, "wait_for_ollama")
+    @patch.object(runtime, "run_command")
+    def test_gpu_boot_uses_overlay_interpreter(self, _run, _ready, execute):
+        runtime.start_app()
+        command = execute.call_args.args[1]
+        self.assertIn("LANDMARK_BACKEND=tasks-gpu", command)
+        self.assertEqual(command[-4:], ["asl_infer", "/opt/asl-mp-tasks/bin/python", "-u", "main.py"])
+
+    @patch.object(runtime.os, "execvp")
     @patch.object(runtime, "wait_for_ollama", side_effect=RuntimeError("not ready"))
     @patch.object(runtime, "run_command")
     def test_no_launch_before_ollama_ready(self, _run, _ready, execute):
