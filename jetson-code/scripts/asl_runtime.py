@@ -69,6 +69,7 @@ def start_app():
     if backend not in ("legacy", "tasks-cpu", "tasks-gpu"):
         raise ValueError("Unknown LANDMARK_BACKEND: " + backend)
     python = "python3" if backend == "legacy" else "/opt/asl-mp-tasks/bin/python"
+    command.extend(["--env", "PIPELINE_LSTM=" + os.getenv("PIPELINE_LSTM", "1")])
     command.extend(["--env", "LANDMARK_BACKEND=" + backend, CONTAINER, python, "-u", "main.py"])
     LOG.info("Starting ASL with landmark backend %s", backend)
     os.execvp(command[0], command)

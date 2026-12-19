@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import queue
 import sys
+import threading
 import unittest
 from unittest.mock import Mock, patch
 import json
@@ -28,7 +29,8 @@ class QueuePolicyTests(unittest.TestCase):
         decoded.get.side_effect = [*frames, KeyboardInterrupt]
         queues = [queue.Queue(), decoded, queue.Queue()]
         infer = Mock()
-        infer.push_frame.return_value = None
+        infer.track_frame.side_effect = lambda frame: (np.zeros(258), 1.0)
+        infer.classify_frame.return_value = None
         model = Mock(return_value=SimpleNamespace(numpy=lambda: np.zeros((1, 37))))
         tf = SimpleNamespace(
             config=SimpleNamespace(list_physical_devices=lambda kind: []),
@@ -38,7 +40,9 @@ class QueuePolicyTests(unittest.TestCase):
             float32=np.float32,
         )
         with ExitStack() as stack:
-            stack.enter_context(patch.dict("os.environ", {"PREVIEW_HTTP": "0", "SENTENCE_LLM": "0"}, clear=True))
+            stack.enter_context(patch.dict("os.environ", {
+                "PREVIEW_HTTP": "0", "SENTENCE_LLM": "0", "PIPELINE_LSTM": "0",
+            }, clear=True))
             stack.enter_context(patch.dict(sys.modules, {"tensorflow": tf}))
             stack.enter_context(patch.object(PIPELINE.queue, "Queue", side_effect=queues))
             stack.enter_context(patch.object(PIPELINE.threading, "Thread"))
@@ -63,8 +67,8 @@ class QueuePolicyTests(unittest.TestCase):
             for i, t in enumerate((10.001, 10.003, 10.065, 10.066, 10.133, 10.134))
         ]
         infer = self.run_main_with_frames(frames)
-        self.assertEqual(infer.push_frame.call_count, len(frames))
-        for call, work in zip(infer.push_frame.call_args_list, frames):
+        self.assertEqual(infer.classify_frame.call_count, len(frames))
+        for call, work in zip(infer.track_frame.call_args_list, frames):
             self.assertIs(call.args[0], work.rgb)
         infer.close.assert_called_once()
 
@@ -76,10 +80,55 @@ class QueuePolicyTests(unittest.TestCase):
             for t, stream_id in ((10.0, 1), (10.067, 1), (10.134, 2), (12.0, 2))
         ]
         infer = self.run_main_with_frames(frames)
-        self.assertEqual(infer.push_frame.call_count, 4)
+        self.assertEqual(infer.classify_frame.call_count, 4)
         self.assertEqual(infer.reset.call_count, 2)
-        order = [call[0] for call in infer.method_calls if call[0] in ("push_frame", "reset")]
-        self.assertEqual(order, ["push_frame", "push_frame", "reset", "push_frame", "reset", "push_frame"])
+        order = [call[0] for call in infer.method_calls if call[0] in ("track_frame", "reset")]
+        self.assertEqual(order, ["track_frame", "track_frame", "reset", "track_frame", "reset", "track_frame"])
+
+    def test_classifier_overlaps_tracking_and_drains_before_phrase_end(self):
+        second_tracked = threading.Event()
+        events = []
+        def track(frame):
+            if frame == 2:
+                second_tracked.set()
+            return np.full(258, frame), 1.0
+
+        def classify(points, aspect):
+            if points[0] == 1 and not second_tracked.wait(2):
+                raise RuntimeError("Tracking blocked on the previous prediction")
+            events.append(int(points[0]))
+            return SimpleNamespace(gloss="water", confidence=0.9) if points[0] == 2 else None
+
+        infer = Mock()
+        infer.track_frame.side_effect = track
+        infer.classify_frame.side_effect = classify
+        infer.reset.side_effect = lambda: events.append("reset")
+        end = PIPELINE.StreamEnd(1)
+        decoded = Mock()
+        decoded.get.side_effect = [
+            PIPELINE.DecodedWorkFrame(i, 1.0, stream_id=1) for i in (1, 2)
+        ] + [end, PIPELINE.DecodedWorkFrame(3, 1.1, stream_id=2), KeyboardInterrupt]
+        state = PIPELINE.LatestState(actions=["water"])
+        stats = PIPELINE.PipelineStats()
+        with self.assertRaises(KeyboardInterrupt):
+            PIPELINE.consume_frames(
+                decoded, infer, stats, state, lambda: events.append(state.take_glosses()),
+                overlap=True, max_frame_gap=1.0, preview_http=False, preview_landmarks=False,
+            )
+        self.assertTrue(end.consumed.is_set())
+        self.assertEqual(events, [1, 2, (1, ["water"]), "reset", 3])
+        self.assertEqual(stats.inference_errors, 0)
+
+    def test_shared_resize_preserves_model_pixels_and_custom_preview_geometry(self):
+        from holistic_lstm_infer import prepare_frame
+        rgb = np.random.default_rng(2).integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
+        size = (640, 360)
+        shared = PIPELINE.shared_frame(rgb, size, 640)
+        self.assertEqual(shared.shape, (360, 640, 3))
+        np.testing.assert_array_equal(prepare_frame(shared, size), prepare_frame(rgb, size))
+        self.assertIs(PIPELINE.shared_frame(rgb, size, 960), rgb)
+        cropped = rgb[:, :1000]
+        self.assertIs(PIPELINE.shared_frame(cropped, size, 640), cropped)
 
     def test_deployed_model_matches_export_at_15fps(self):
         model_path = Path(PIPELINE.DEFAULT_MODEL_PATH)
@@ -114,12 +163,14 @@ class QueuePolicyTests(unittest.TestCase):
         stats = PIPELINE.PipelineStats()
         stats.add("payloads")
         stats.add("payload_bytes", 4096)
-        stats.set_latency(12.5)
+        stats.record_inference(12.5, has_hand=False)
 
         snapshot = stats.snapshot()
         self.assertEqual(snapshot["payloads"], 1)
         self.assertEqual(snapshot["payload_bytes"], 4096)
         self.assertEqual(snapshot["latency_ms"], 12.5)
+        self.assertEqual(snapshot["inferred"], 1)
+        self.assertEqual(snapshot["no_hands"], 1)
 
 
 if __name__ == "__main__":

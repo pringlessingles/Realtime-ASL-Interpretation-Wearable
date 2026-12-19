@@ -64,17 +64,29 @@ class TasksDetector:
             min_hand_detection_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence,
         )
-        self._resources = ExitStack()
-        self.reset()
+        self._open()
         print(f"[landmarks] {backend} initialized for pose ({pose.name}) and hands ({hands.name})")
 
-    def reset(self):
-        self.close()
+    def _open(self):
         with ExitStack() as stack:
             self.pose = stack.enter_context(self.vision.PoseLandmarker.create_from_options(self.pose_options))
             self.hands = stack.enter_context(self.vision.HandLandmarker.create_from_options(self.hand_options))
             self._resources = stack.pop_all()
         self.last_ms = -1
+
+    def reset(self):
+        # Rebuilding the GPU graphs can cost seconds on every button press.
+        # Force a tracking miss so both models reacquire on the next real
+        # frame. This blank image never enters the LSTM or the preview.
+        try:
+            blank = np.zeros((360, 640, 3), dtype=np.uint8)
+            if not np.any(self.process(blank)):
+                return
+        except (RuntimeError, ValueError) as exc:
+            print(f"[landmarks] tracking reset failed: {exc!r}")
+        print("[landmarks] reopening trackers after incomplete reset")
+        self.close()
+        self._open()
 
     def process(self, rgb):
         image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))

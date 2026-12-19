@@ -125,13 +125,14 @@ class ParallelDetector:
 
     def process(self, rgb: np.ndarray) -> np.ndarray:
         det = self.det
-        rgb.flags.writeable = False
-        hands_future = self._pool.submit(det._hands.process, rgb)
+        # The preview can read the same buffer. Only mark our own view read-only.
+        image = rgb.view()
+        image.flags.writeable = False
+        hands_future = self._pool.submit(det._hands.process, image)
         try:
-            pose_result = det._pose.process(rgb)
+            pose_result = det._pose.process(image)
         finally:
             hands_result = hands_future.result()
-            rgb.flags.writeable = True
         return F.extract_keypoints(pose_result, hands_result)
 
     def close(self) -> None:
@@ -371,10 +372,11 @@ class HolisticLSTMInfer:
         return (sum(self._hands) / max(len(self._hands), 1)) >= self.min_hand_frac
 
     def push_frame(self, rgb_frame: np.ndarray) -> Optional[GlossPrediction]:
-        """
-        Push one RGB frame (H,W,3 uint8). Returns a new stable gloss prediction
-        when conditions are met, otherwise None.
-        """
+        """Synchronous entry point for webcam and replay callers."""
+        return self.classify_frame(*self.track_frame(rgb_frame))
+
+    def track_frame(self, rgb_frame: np.ndarray) -> Tuple[np.ndarray, float]:
+        """Only the tracking thread touches the detector."""
         t0 = time.perf_counter()
         img = rgb_frame
         if getattr(self, "frame_size", None):
@@ -389,27 +391,34 @@ class HolisticLSTMInfer:
         # MediaPipe expects RGB. The frame must not be mirrored (training used unmirrored frames).
         keypoints = self._detector.process(img)
         t2 = time.perf_counter()
+        self.timer.add("resize", t1 - t0)
+        self.timer.add("mediapipe", t2 - t1)
+        return keypoints, img.shape[1] / max(img.shape[0], 1)
 
-        self.last_keypoints = keypoints
-        self.last_quality_reason = (
-            landmark_quality_reason(keypoints) if self.quality_gate else None
-        )
-        if self.last_quality_reason is None and self.require_current_hand and not F.hands_present(keypoints):
-            self.last_quality_reason = "No hands detected"
-        if self.last_quality_reason == "Invalid landmarks":
+    def classify_frame(self, keypoints: np.ndarray, aspect: float) -> Optional[GlossPrediction]:
+        """Advance the window once, in detector order, and apply the acceptance rules."""
+        started = time.perf_counter()
+        if not np.isfinite(keypoints).all():
+            self.last_keypoints = None
+            self.last_quality_reason = "Invalid landmarks"
             self._sequence.clear()
             self._hands.clear()
             self._predictions.clear()
             self.last_probs = None
             self._note_idle()
             return None
-        self._sequence.append(F.normalize(keypoints, aspect=img.shape[1] / max(img.shape[0], 1)))
+        self.last_keypoints = keypoints
+        self.last_quality_reason = (
+            landmark_quality_reason(keypoints) if self.quality_gate else None
+        )
+        has_hand = F.hands_present(keypoints)
+        if self.last_quality_reason is None and self.require_current_hand and not has_hand:
+            self.last_quality_reason = "No hands detected"
+        self._sequence.append(F.normalize(keypoints, aspect=aspect))
         self._sequence = self._sequence[-self.sequence_length :]
-        self._hands.append(F.hands_present(keypoints) and self.last_quality_reason is None)
+        self._hands.append(has_hand and self.last_quality_reason is None)
         self._hands = self._hands[-self.sequence_length :]
-        self.timer.add("resize", t1 - t0)
-        self.timer.add("mediapipe", t2 - t1)
-        self.timer.add("features", time.perf_counter() - t2)
+        self.timer.add("features", time.perf_counter() - started)
 
         if len(self._sequence) < self.sequence_length:
             return None
@@ -428,6 +437,12 @@ class HolisticLSTMInfer:
 
         t4 = time.perf_counter()
         idx, conf, probs = self._predict(self._sequence)
+        if not np.isfinite(probs).all():
+            self._predictions.clear()
+            self.last_probs = None
+            self.last_quality_reason = "Invalid prediction"
+            self._note_idle()
+            return None
         self.last_probs = probs
         self.timer.add("lstm", time.perf_counter() - t4)
         # A confident endpoint must not validate preceding uncertain windows.

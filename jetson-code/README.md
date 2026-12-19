@@ -285,7 +285,8 @@ At a sustained 15 inference FPS, 30 frames cover about two seconds. At 8 FPS the
 | `FRAME_STRIDE` | `1` | Process every Nth decoded frame |
 | `THRESHOLD`, `STABLE_N`, `MIN_HAND_FRAC`, `REPEAT_RESET` | Model metadata | Acceptance confidence, agreement count, hand coverage, and repeat release count |
 | `FRAME_SIZE`, `MODEL_COMPLEXITY`, `HANDS_COMPLEXITY` | Model metadata | Image geometry and detector configuration |
-| `PARALLEL_MEDIAPIPE` | `1` | Run Pose and Hands concurrently |
+| `PARALLEL_MEDIAPIPE` | `1` | Run legacy Pose and Hands concurrently |
+| `PIPELINE_LSTM` | `1` | Track the next frame while classifying the previous one. Set to 0 for serial processing. |
 | `STRICT_CONFIDENCE` | `0` | Require threshold confidence throughout the agreement streak when enabled |
 | `QUALITY_GATE`, `REQUIRE_CURRENT_HAND` | `0`, `1` | Full framing-quality check and basic current-hand check |
 | `INFER_MAX_GAP_SEC` | `1.0` | Processed decoded-frame gap that resets tracking/history |
@@ -307,6 +308,21 @@ These are standalone `main.py` defaults. The automatic launcher explicitly enabl
 ## Diagnostics and verification
 
 The application prints startup configuration, `[gloss]` accepted labels, `[stats]` throughput and drops, and `[timing]` per-stage processing time. Compare accepted labels with the intended signing before evaluating generated English.
+
+For a 15 FPS test, look at several consecutive reports during continuous signing. In
+`interval(decoded_drops=3,no_hands=4/72)`, the inference queue lost three frames and
+the detector found no hands on four of the 72 processed frames in that reporting period.
+Hands at rest or outside the picture also count. The earlier `drops(...)` and
+`infer_errors` counters are cumulative. The Jetson can only count incoming payloads
+and local losses. Compare `rx` with the ESP32 serial log to investigate sender stalls.
+
+The timing fields are averages in milliseconds. `payload_wait` measures time in the
+compressed queue, `decode_rgb` includes color conversion, and `shared_resize` is the
+single resize used when preview and classifier geometry match. `decoded_wait` measures
+delay before tracking starts. `receive_to_result` measures elapsed time from receiving
+a complete payload to completing classification or a gating decision. It excludes
+camera capture, wireless delivery and browser rendering. The stages can overlap, and
+`lstm` only includes windows that qualified for inference.
 
 | Symptom | Check |
 | --- | --- |

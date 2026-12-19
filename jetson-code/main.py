@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import os
 import queue
@@ -10,9 +11,10 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from asl_features import hands_present
 from holistic_lstm_infer import (
     FEATURE_DIM, HolisticLSTMInfer, load_model_meta, validate_model,
-    configure_gpu_memory,
+    configure_gpu_memory, prepare_frame,
 )
 from tcp_ingest_server import PayloadFrame, TCPIngestServer
 
@@ -152,6 +154,8 @@ class LatestState:
             self.latest_frame_ts = time.monotonic()
             if stream_id != self.latest_stream_id:
                 self.latest_landmarks = None
+                self.latest_probs = None
+                self.latest_quality_reason = None
             self.latest_stream_id = stream_id
             self.version += 1
             self.preview_version += 1
@@ -163,6 +167,8 @@ class LatestState:
         quality_reason: Optional[str] = None,
     ) -> None:
         with self._lock:
+            if stream_id != self.latest_stream_id:
+                return
             self.latest_probs = None if probs is None else np.array(probs, copy=True)
             self.latest_quality_reason = quality_reason
             # Inference takes longer than a camera frame on the Nano. Permit a
@@ -172,7 +178,7 @@ class LatestState:
             if source_ts is None and frame_rgb is self.latest_frame_rgb:
                 source_ts = self.latest_frame_ts
             if (
-                source_ts is not None and stream_id == self.latest_stream_id
+                source_ts is not None
                 and 0 <= time.monotonic() - source_ts <= self.landmark_max_age_sec
                 and (landmarks is not None or self.latest_landmarks is not None)
             ):
@@ -207,20 +213,14 @@ class LatestState:
         sentence for these words can still be stored when it comes back.
         """
         with self._lock:
+            self.latest_probs = None
+            self.latest_quality_reason = None
             if not self.latest_sentence:
                 return None
             glosses = list(self.latest_sentence)
             self.latest_sentence = []
             self.version += 1
             return self.gloss_seq, glosses
-
-    def drop_unsent_glosses(self) -> None:
-        """Drop stored words without sending them. Keeps the sentence on screen."""
-        with self._lock:
-            if not self.latest_sentence:
-                return
-            self.latest_sentence = []
-            self.version += 1
 
     def set_english(self, text: str, for_seq: int) -> None:
         """Store the sentence only if the gloss list has not changed since it was requested."""
@@ -286,6 +286,26 @@ class DecodedWorkFrame:
     stream_id: int = 0
     decoded_ts: float = field(default_factory=time.monotonic)
 
+    def follows_gap(self, previous: DecodedWorkFrame, max_frame_gap: float) -> bool:
+        return (self.stream_id != previous.stream_id
+                or self.decoded_ts - previous.decoded_ts > max_frame_gap)
+
+
+@dataclass
+class StreamEnd:
+    """Ordered barrier between the last camera payload and the next session."""
+    stream_id: int
+    consumed: threading.Event = field(default_factory=threading.Event)
+
+
+def shared_frame(rgb: np.ndarray, frame_size, preview_width: int) -> np.ndarray:
+    """Resize once when the preview and training crop use exactly the same geometry."""
+    height, width = rgb.shape[:2]
+    if (frame_size and width > preview_width > 0 and frame_size[0] == preview_width
+            and width * frame_size[1] == height * preview_width):
+        return prepare_frame(rgb, frame_size)
+    return rgb
+
 
 @dataclass
 class PipelineStats:
@@ -296,6 +316,8 @@ class PipelineStats:
     decoded: int = 0
     decoded_drops: int = 0
     decode_errors: int = 0
+    inference_errors: int = 0
+    no_hands: int = 0
     inferred: int = 0
     glosses: int = 0
     latency_ms: float = 0.0
@@ -304,8 +326,11 @@ class PipelineStats:
         with self._lock:
             setattr(self, field_name, int(getattr(self, field_name)) + amount)
 
-    def set_latency(self, latency_ms: float) -> None:
+    def record_inference(self, latency_ms: float, has_hand: bool) -> None:
         with self._lock:
+            self.inferred += 1
+            if not has_hand:
+                self.no_hands += 1
             self.latency_ms = latency_ms
 
     def snapshot(self) -> dict[str, float]:
@@ -317,6 +342,8 @@ class PipelineStats:
                 "decoded": self.decoded,
                 "decoded_drops": self.decoded_drops,
                 "decode_errors": self.decode_errors,
+                "inference_errors": self.inference_errors,
+                "no_hands": self.no_hands,
                 "inferred": self.inferred,
                 "glosses": self.glosses,
                 "latency_ms": self.latency_ms,
@@ -357,6 +384,9 @@ def start_stats_reporter(
             rx_fps = (current["payloads"] - previous["payloads"]) / elapsed
             decode_fps = (current["decoded"] - previous["decoded"]) / elapsed
             infer_fps = (current["inferred"] - previous["inferred"]) / elapsed
+            dropped = current["decoded_drops"] - previous["decoded_drops"]
+            missing = current["no_hands"] - previous["no_hands"]
+            processed = current["inferred"] - previous["inferred"]
             if on_infer_fps is not None:
                 on_infer_fps(infer_fps)
             mbps = (
@@ -373,12 +403,14 @@ def start_stats_reporter(
                 f"decoded={int(current['decoded_drops'])}) "
                 f"errors={int(current['decode_errors'])} "
                 f"queues(payload={payload_q.qsize()},decoded={decoded_q.qsize()}) "
-                f"latency={current['latency_ms']:.1f}ms"
+                f"latency={current['latency_ms']:.1f}ms "
+                f"infer_errors={current['inference_errors']} "
+                f"interval(decoded_drops={dropped},no_hands={missing}/{processed})"
             )
             if extra is not None:
                 timing = extra()
                 if timing:
-                    print(f"[timing] per inferred frame: {timing}")
+                    print(f"[timing] mean per stage: {timing}")
             previous = current
             previous_ts = now
 
@@ -421,6 +453,71 @@ def start_sentence_worker(latest: LatestState, jobs: "queue.Queue") -> None:
     print("[sentence] worker on; a stream-button stop sends the stored words")
 
 
+def consume_frames(decoded_q, infer, stats, latest, finish_stream, *, overlap, max_frame_gap,
+                   preview_http, preview_landmarks):
+    """Track the next frame while a single ordered worker classifies the previous one."""
+    def classify(work, tracked):
+        try:
+            prediction = infer.classify_frame(*tracked)
+        except Exception as exc:
+            stats.add("inference_errors")
+            print(f"[infer] classification failed: {exc!r}")
+            return
+
+        elapsed = time.monotonic() - work.received_ts
+        stats.record_inference(elapsed * 1000, hands_present(tracked[0]))
+        infer.timer.add("receive_to_result", elapsed)
+        if prediction is not None:
+            stats.add("glosses")
+            print(f"[gloss] {prediction.gloss} (conf={prediction.confidence:.3f})")
+            latest.push_gloss(prediction.gloss)
+        if preview_http:
+            landmarks = infer.preview_landmarks() if preview_landmarks else None
+            latest.set_inference(
+                infer.last_probs, landmarks, frame_rgb=work.rgb, frame_ts=work.decoded_ts,
+                stream_id=work.stream_id, quality_reason=infer.last_quality_reason,
+            )
+
+    previous = None
+    pending = None
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="asl-lstm") as pool:
+        while True:
+            try:
+                work = decoded_q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            stopped = isinstance(work, StreamEnd)
+            if stopped or (previous is not None and work.follows_gap(previous, max_frame_gap)):
+                # Drain the last prediction before taking words or resetting history.
+                if pending is not None:
+                    pending.result()
+                    pending = None
+                if stopped:
+                    finish_stream()
+                    work.consumed.set()
+                if previous is not None:
+                    infer.reset()
+                previous = None
+                if stopped:
+                    continue
+                print("[infer] reset tracking and recognition history after stream change or frame gap")
+            previous = work
+            infer.timer.add("decoded_wait", time.monotonic() - work.decoded_ts)
+            try:
+                tracked = infer.track_frame(work.rgb)
+            except Exception as exc:
+                stats.add("inference_errors")
+                print(f"[infer] tracking failed: {exc!r}")
+                continue
+            # Never queue a backlog of classifier work or reorder overlapping windows.
+            if pending is not None:
+                pending.result()
+            if overlap:
+                pending = pool.submit(classify, work, tracked)
+            else:
+                classify(work, tracked)
+
+
 def main() -> None:
     host = env_str("HOST", "0.0.0.0")
     port = env_int("PORT", 5000)
@@ -444,6 +541,8 @@ def main() -> None:
     # trained and tested with); an environment variable overrides any single value.
     meta = load_model_meta(model_path)
     settings = model_settings(meta)
+    if not np.isfinite(settings["sample_fps"]) or settings["sample_fps"] <= 0:
+        raise ValueError("The model's effective_fps must be finite and positive.")
 
     import tensorflow as tf
 
@@ -451,7 +550,6 @@ def main() -> None:
     model = tf.keras.models.load_model(model_path, compile=False)
     # Stop early with a clear message if the model was trained on a different feature set or word list.
     validate_model(model, settings["sequence_length"], settings["actions"])
-    sampler = FrameSampler(settings["frame_stride"])
 
     # One compiled graph for the fixed input shape: much cheaper per call than eager model(x).
     @tf.function(
@@ -464,6 +562,7 @@ def main() -> None:
     fast_predict(np.zeros((1, settings["sequence_length"], FEATURE_DIM), dtype=np.float32)).numpy()
 
     landmark_backend = env_str("LANDMARK_BACKEND", "legacy")
+    overlap = env_bool("PIPELINE_LSTM", True)
     infer = HolisticLSTMInfer(
         model=model,
         actions=settings["actions"],
@@ -486,7 +585,7 @@ def main() -> None:
         require_current_hand=env_bool("REQUIRE_CURRENT_HAND", True),
     )
     print(
-        f"[main] landmark_backend={landmark_backend} model={model_path} settings from "
+        f"[main] landmark_backend={landmark_backend} pipeline_lstm={overlap} model={model_path} settings from "
         f"{meta.get('_path', 'defaults (no model_meta.json next to the model)')}"
     )
     print(
@@ -511,12 +610,12 @@ def main() -> None:
 
     # H.264 access units must enter the decoder in order. This queue applies
     # TCP backpressure instead of discarding dependent compressed frames.
-    payload_q: "queue.Queue[PayloadFrame]" = queue.Queue(
+    payload_q: "queue.Queue[PayloadFrame | StreamEnd]" = queue.Queue(
         maxsize=env_int("PAYLOAD_QUEUE_SIZE", 64)
     )
     # Decoded RGB frames are independent, so keeping only the freshest few is
     # safe when MediaPipe/inference is slower than the camera.
-    decoded_q: "queue.Queue[DecodedWorkFrame]" = queue.Queue(
+    decoded_q: "queue.Queue[DecodedWorkFrame | StreamEnd]" = queue.Queue(
         maxsize=env_int("DECODED_QUEUE_SIZE", 2)
     )
     stats = PipelineStats()
@@ -571,15 +670,23 @@ def main() -> None:
             stats.add("payload_drops")
 
     def decode_worker() -> None:
-        current_stream_id = -1
+        current_stream_id = None
         last_error_log_ts = 0.0
         while True:
             payload = payload_q.get()
-            if payload_format == "h264" and payload.stream_id != current_stream_id:
-                decoder.reset()
+            if isinstance(payload, StreamEnd):
+                decoded_q.put(payload)
+                continue
+            if payload.stream_id != current_stream_id:
+                if payload_format == "h264" and current_stream_id is not None:
+                    decoder.reset()
                 current_stream_id = payload.stream_id
+                sampler = FrameSampler(settings["frame_stride"])
+            started = time.monotonic()
+            infer.timer.add("payload_wait", started - payload.received_ts)
             try:
                 decoded_frames = decoder.decode_payload(payload.payload)
+                infer.timer.add("decode_rgb", time.monotonic() - started)
             except Exception as exc:
                 stats.add("decode_errors")
                 now = time.monotonic()
@@ -590,13 +697,16 @@ def main() -> None:
 
             for decoded in decoded_frames:
                 stats.add("decoded")
+                rgb = decoded.rgb
                 if preview_http:
-                    # Show every decoded frame; do not wait for inference.
-                    latest.update_frame_rgb(decoded.rgb, stream_id=payload.stream_id)
+                    started = time.monotonic()
+                    rgb = shared_frame(rgb, settings["frame_size"], preview_width)
+                    infer.timer.add("shared_resize", time.monotonic() - started)
+                    latest.update_frame_rgb(rgb, stream_id=payload.stream_id)
                 if not sampler.keep():
                     continue  # skipped by FRAME_STRIDE; the model only sees every Nth frame
                 work = DecodedWorkFrame(
-                    rgb=decoded.rgb,
+                    rgb=rgb,
                     received_ts=payload.received_ts,
                     stream_id=payload.stream_id,
                 )
@@ -609,24 +719,18 @@ def main() -> None:
         daemon=True,
     ).start()
 
-    # The glasses button opens and closes the camera connection. Stop sends the stored words
-    # to Ollama; start drops any words that were never sent. finish_stream holds the id of a
-    # stream that has stopped and still needs its words sent.
     sentence_jobs: "queue.Queue" = queue.Queue()
-    finish_lock = threading.Lock()
-    finish_stream: dict = {"id": None}
 
     def on_stream_connect(stream_id: int) -> None:
-        with finish_lock:
-            finishing = finish_stream["id"] is not None
-        if not finishing:
-            latest.drop_unsent_glosses()
         print(f"[sentence] stream {stream_id} started")
 
     def on_stream_disconnect(stream_id: int) -> None:
-        with finish_lock:
-            finish_stream["id"] = stream_id
         print(f"[sentence] stream {stream_id} stopped")
+        # The TCP server serializes clients. Hold the next client until the
+        # consumer takes this marker so fresh frames can never evict it.
+        end = StreamEnd(stream_id)
+        payload_q.put(end)
+        end.consumed.wait()
 
     def finish_stopped_stream() -> None:
         pending = latest.take_glosses()
@@ -670,84 +774,12 @@ def main() -> None:
         f"payload_queue={payload_q.maxsize}, decoded_queue={decoded_q.maxsize}"
     )
 
-    inference_stream_id = None
-    last_frame_ts = None
-    max_frame_gap = env_float("INFER_MAX_GAP_SEC", 1.0)
-    if not np.isfinite(settings["sample_fps"]) or settings["sample_fps"] <= 0:
-        raise ValueError("The model's effective_fps must be finite and positive.")
     try:
-        while True:
-            try:
-                work = decoded_q.get(timeout=0.2)
-            except queue.Empty:
-                # The button has stopped the stream and every frame already received is inferred.
-                # The short wait covers a frame still inside the decoder, not a signing pause.
-                with finish_lock:
-                    pending_id = finish_stream["id"]
-                if pending_id is not None and payload_q.empty() and decoded_q.empty():
-                    time.sleep(0.3)
-                    with finish_lock:
-                        if (
-                            finish_stream["id"] == pending_id
-                            and payload_q.empty()
-                            and decoded_q.empty()
-                        ):
-                            finish_stream["id"] = None
-                            stopped = True
-                        else:
-                            stopped = False
-                    if stopped:
-                        finish_stopped_stream()
-                continue
-
-            with finish_lock:
-                stopped_id = finish_stream["id"]
-                if stopped_id is not None and work.stream_id != stopped_id:
-                    finish_stream["id"] = None
-                    new_session = True
-                else:
-                    new_session = False
-            if new_session:
-                # The next press already started a new stream. Send the previous words first.
-                finish_stopped_stream()
-
-            if inference_stream_id is not None and (
-                work.stream_id != inference_stream_id
-                or (last_frame_ts is not None and work.decoded_ts - last_frame_ts > max_frame_gap)
-            ):
-                infer.reset()
-                print("[infer] reset tracking and recognition history after stream change or frame gap")
-            inference_stream_id = work.stream_id
-            last_frame_ts = work.decoded_ts
-            # FRAME_STRIDE already samples the camera stream before this queue.
-            # Decode-completion times can bunch together after network jitter.
-            # Process each surviving frame instead of sampling those arrival times.
-            try:
-                prediction = infer.push_frame(work.rgb)
-            except Exception as exc:
-                print(f"[infer] frame failed: {exc!r}")
-                continue
-
-            if preview_http:
-                try:
-                    landmarks = infer.preview_landmarks() if preview_landmarks else None
-                    latest.set_inference(
-                        infer.last_probs, landmarks, frame_rgb=work.rgb,
-                        frame_ts=work.decoded_ts, stream_id=work.stream_id,
-                        quality_reason=infer.last_quality_reason,
-                    )
-                except Exception:
-                    pass
-
-            stats.add("inferred")
-            stats.set_latency((time.monotonic() - work.received_ts) * 1000.0)
-            if prediction is not None:
-                stats.add("glosses")
-                print(
-                    f"[gloss] {prediction.gloss} "
-                    f"(conf={prediction.confidence:.3f})"
-                )
-                latest.push_gloss(prediction.gloss)
+        consume_frames(
+            decoded_q, infer, stats, latest, finish_stopped_stream,
+            overlap=overlap, max_frame_gap=env_float("INFER_MAX_GAP_SEC", 1.0),
+            preview_http=preview_http, preview_landmarks=preview_landmarks,
+        )
     finally:
         infer.close()
         server.stop()

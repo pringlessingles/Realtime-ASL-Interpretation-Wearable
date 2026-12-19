@@ -56,13 +56,19 @@ Check the native runtime log for a GPU/WebGPU delegate. There is no application-
 
 ## 3. Run the actual ESP32 stream
 
-Still **inside the same container**, launch the app. These settings match the documented boot configuration, including preview, so you can compare it to the baseline. If you customized your running model, preview or sentence settings, match those in both runs.
+After the downloads finish, use a **second terminal on the Jetson host** to activate the camera network. Switching the Wi-Fi connection can disconnect a remote shell.
+
+```bash
+sudo nmcli connection up ASLHotspot
+```
+
+Return to the **container** and launch the app. These settings match the documented boot configuration, including preview, so you can compare it to the baseline. If you customized your running model, preview or sentence settings, match those in both runs.
 
 ```bash
 cd /workspace/group-project-team-narm/jetson-code
 set -o pipefail
 PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python LANDMARK_BACKEND=tasks-gpu \
-  FRAME_STRIDE=1 PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=1 \
+  FRAME_STRIDE=1 PIPELINE_LSTM=1 PREVIEW_HTTP=1 PREVIEW_PORT=8000 PREVIEW_LANDMARKS=1 \
   QUALITY_GATE=0 REQUIRE_CURRENT_HAND=1 SENTENCE_LLM=1 \
   /opt/asl-mp-tasks/bin/python -u main.py 2>&1 | tee /tmp/asl-tasks-gpu.log
 ```
@@ -77,6 +83,21 @@ After warm-up, compare several minutes of continuous signing:
 | `drops(...,decoded=...)` | Record the increase between the start and end of the run. This cumulative counter shows decoded frames discarded before inference. |
 | `[timing] mediapipe`, `lstm` and `[stats] latency` | Compare tracking time and post-receipt delay. At 15 FPS, a fresh frame arrives about every 66.7 ms. |
 | `[gloss]` and browser output | Score correct signs, misses and extra words. Check left-only and right-only signing and watch the overlay for tracking loss. |
+
+To isolate the scheduling change before changing detector models, run the command
+above twice with `LANDMARK_BACKEND=legacy` and `python3`. Use `PIPELINE_LSTM=0`
+first and `PIPELINE_LSTM=1` second. Give each log a unique filename. Both settings
+feed the same 30-frame windows in order. Compare `interval(decoded_drops=...)`,
+`decoded_wait` and `receive_to_result` with a similar incoming frame rate.
+Keep the faster setting for the next comparison. The [timing guide](README.md#diagnostics-and-verification)
+explains what each counter measures.
+
+On stream stop, the receiver waits for the final queued prediction, then passes the
+accepted words to the sentence worker. Tasks processes one blank image internally
+to release hand and pose tracks while keeping the GPU models loaded. That image
+is excluded from the preview, classifier and frame counts. The classifier starts
+each stream with an empty window. If you see `reopening trackers`, the quick reset
+failed and reloading the models may delay the next stream.
 
 For a repeatable comparison, use the **same labeled recording** on every run. If your laptop has the training clips, the repository's `jetson-code/tools/pc_replay.py` can send them to the Nano, for example `python tools/pc_replay.py water want --host 10.42.0.1 --fps 15 --take 0` from the laptop's `jetson-code` directory on ASLHotspot. Stop the ESP32 stream during replay. Use held-out clips to evaluate accuracy, then repeat with the actual ESP32 to evaluate live performance.
 
@@ -103,6 +124,8 @@ sudo systemctl restart asl-infer.service
 sudo journalctl -u asl-infer.service -f
 ```
 
+If serial mode performed better, include `Environment=PIPELINE_LSTM=0` under
+`[Service]` in the same override and repeat the daemon reload and restart.
 Verify the backend line, connect the camera, and sign a word. Ctrl+C exits the log viewer. To roll back this selection later:
 
 ```bash

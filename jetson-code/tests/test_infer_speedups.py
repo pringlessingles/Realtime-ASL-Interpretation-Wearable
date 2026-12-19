@@ -331,6 +331,18 @@ class PushFrameTests(unittest.TestCase):
         self.assertEqual(self.feed(infer, 1), [])
         self.assertEqual(self.feed(infer, 1), ["thanks"])
 
+    def test_nonfinite_values_cannot_complete_an_agreement_streak(self):
+        infer = self.build()
+        self.assertEqual(self.feed(infer, 3), [])
+        infer.predict_fn = lambda x: np.array([[0, np.nan, 0]])
+        self.assertEqual(self.feed(infer, 1), [])
+        self.assertIsNone(infer.last_probs)
+        infer.predict_fn = None
+        self.assertEqual(self.feed(infer, 1), [])
+        self.assertIsNone(infer.classify_frame(np.full(258, np.nan), 1.0))
+        self.assertEqual(self.feed(infer, 3), [])
+        self.assertEqual(self.feed(infer, 1), ["thanks"])
+
     def test_current_missing_hands_break_streak_even_with_good_history(self):
         infer = self.build()
         infer.strict_confidence = True

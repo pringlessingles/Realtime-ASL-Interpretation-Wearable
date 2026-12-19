@@ -53,11 +53,17 @@ def _connections():
     try:
         import mediapipe as mp  # local import: the preview must still work without it
 
+        if not hasattr(mp, "solutions"):
+            vision = mp.tasks.vision
+            return (
+                [(c.start, c.end) for c in vision.PoseLandmarksConnections.POSE_LANDMARKS],
+                [(c.start, c.end) for c in vision.HandLandmarksConnections.HAND_CONNECTIONS],
+            )
         return (
             sorted(tuple(int(i) for i in c) for c in mp.solutions.pose.POSE_CONNECTIONS),
             sorted(tuple(int(i) for i in c) for c in mp.solutions.hands.HAND_CONNECTIONS),
         )
-    except Exception:
+    except (ImportError, AttributeError):
         return [], []
 
 
@@ -372,7 +378,11 @@ class PreviewHTTPServer:
                         return
                     seq, jpg = broadcaster.latest()
                     after = parse_qs(urlsplit(self.path).query).get("after", [""])[0]
-                    if jpg is None or after == str(seq):
+                    if after == str(seq):
+                        # If the browser just missed the next JPEG, deliver it
+                        # as soon as it is ready instead of losing a polling cycle.
+                        seq, jpg = broadcaster.wait_for_next(seq, timeout=0.065)
+                    if jpg is None:
                         self._send(204, "image/jpeg", b"")
                     else:
                         self._send(200, "image/jpeg", jpg, frame_sequence=seq)
